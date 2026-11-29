@@ -1,0 +1,104 @@
+import asyncio, os, httpx, html
+from datetime import datetime, timezone
+from dotenv import load_dotenv
+from db import conn, init
+
+load_dotenv()
+TOK = os.getenv("TELEGRAM_TOKEN")
+CHAT = os.getenv("TELEGRAM_CHAT_ID")
+API = f"https://api.telegram.org/bot{TOK}"
+
+async def call(cl, method, **kw):
+    r = await cl.post(f"{API}/{method}", json=kw, timeout=60)
+    d = r.json()
+    if not d.get("ok"):
+        print("TG", method, d, flush=True)
+    return d
+
+async def send(cl, text):
+    return await call(cl, "sendMessage", chat_id=CHAT, text=text,
+                      parse_mode="HTML", disable_web_page_preview=True)
+
+def form_str(c, pid):
+    rows = c.execute("""SELECT p1_id,score1,score2 FROM matches
+                        WHERE (p1_id=? OR p2_id=?) AND score1 IS NOT NULL
+                        ORDER BY start_date DESC LIMIT 5""", (pid, pid)).fetchall()
+    return "".join("V" if (r["p1_id"] == pid) == (r["score1"] > r["score2"]) else "D"
+                   for r in rows) or "-"
+
+def h2h(c, a, b):
+    r = c.execute("""SELECT COUNT(*) n,
+                            SUM(p1_id=? AND score1>score2) + SUM(p2_id=? AND score2>score1) w
+                     FROM matches WHERE ((p1_id=? AND p2_id=?) OR (p1_id=? AND p2_id=?))
+                       AND score1 IS NOT NULL""", (a, a, a, b, b, a)).fetchone()
+    return r["n"] or 0, r["w"] or 0
+
+def fmt(sig):
+    with conn() as c:
+        m = c.execute("SELECT * FROM matches WHERE id=?", (sig["match_id"],)).fetchone()
+        n1 = c.execute("SELECT name FROM players WHERE id=?", (m["p1_id"],)).fetchone()["name"]
+        n2 = c.execute("SELECT name FROM players WHERE id=?", (m["p2_id"],)).fetchone()["name"]
+        r1 = c.execute("SELECT rating FROM players WHERE id=?", (m["p1_id"],)).fetchone()["rating"]
+        r2 = c.execute("SELECT rating FROM players WHERE id=?", (m["p2_id"],)).fetchone()["rating"]
+        f1, f2 = form_str(c, m["p1_id"]), form_str(c, m["p2_id"])
+        n, w = h2h(c, m["p1_id"], m["p2_id"])
+    pick = n1 if sig["side"] == 0 else n2
+    start = datetime.fromisoformat(m["start_date"].replace("Z", "+00:00"))
+    mins = int((start - datetime.now(timezone.utc)).total_seconds() // 60)
+    L = ["<b>SEÑAL</b>",
+         f"PICK: <b>{html.escape(pick)}</b>",
+         f"{html.escape(n1)} vs {html.escape(n2)}",
+         html.escape(m["tournament_name"])]
+    if r1 and r2:
+        L.append(f"Rating: {r1:.0f} vs {r2:.0f}")
+    if n:
+        L.append(f"H2H: {n} partidos, {w}-{n-w}")
+    L += [f"Forma 5: {f1} / {f2}",
+          f"Modelo <b>{sig['p_model']*100:.1f}%</b>",
+          f"<b>Solo si Stake paga {sig['price']*1.03:.2f} o mas</b>",
+          (f"Empieza {start.strftime('%d/%m %H:%M')} UTC (en {mins} min)" if mins >= 0
+           else f"Empezo {start.strftime('%d/%m %H:%M')} UTC (hace {-mins} min)"),
+          f'<a href="https://stake.com/sports/table-tennis">Stake</a> - '
+          f'<a href="https://tt.league-pro.com/en/players/{m["p1_id"]}">ficha {html.escape(pick)}</a>']
+    return "\n".join(L)
+
+async def dispatcher(cl):
+    while True:
+        try:
+            with conn() as c:
+                pend = c.execute("SELECT * FROM signals WHERE sent=0 ORDER BY id LIMIT 20").fetchall()
+            for s in pend:
+                await send(cl, fmt(s))
+                with conn() as c:
+                    c.execute("UPDATE signals SET sent=1 WHERE id=?", (s["id"],)); c.commit()
+                await asyncio.sleep(1.5)
+        except Exception as e:
+            print("disp", e)
+        await asyncio.sleep(20)
+
+async def poll(cl):
+    off = 0
+    while True:
+        try:
+            r = await call(cl, "getUpdates", offset=off, timeout=25)
+            for u in r.get("result", []):
+                off = u["update_id"] + 1
+                txt = (u.get("message") or {}).get("text", "")
+                if txt == "/start":
+                    await send(cl, "Bot activo.")
+                elif txt == "/stats":
+                    with conn() as c:
+                        n = c.execute("SELECT COUNT(*) n FROM signals").fetchone()["n"]
+                    await send(cl, f"Señales emitidas: {n}")
+        except Exception as e:
+            print("poll", e)
+            await asyncio.sleep(3)
+
+async def main():
+    init()
+    from signals import loop as scan_loop
+    async with httpx.AsyncClient(timeout=60) as cl:
+        await asyncio.gather(scan_loop(), dispatcher(cl), poll(cl))
+
+if __name__ == "__main__":
+    asyncio.run(main())
