@@ -47,7 +47,7 @@ def _cupo(tope=8):
 async def scan():
     with conn() as c:
         now = datetime.now(timezone.utc)
-        floor_ = (now + timedelta(minutes=12)).isoformat()
+        floor_ = (now + timedelta(minutes=5)).isoformat()
         soon = (now + timedelta(minutes=32)).isoformat()
         pend = c.execute("""SELECT * FROM matches WHERE start_date BETWEEN ? AND ?
                             AND score1 IS NULL AND p1_id<>p2_id""", (floor_, soon)).fetchall()
@@ -79,6 +79,9 @@ async def scan():
         for p, m, side in cand:
             if n_ok >= TOPE:
                 break
+            faltan = (datetime.fromisoformat(m["start_date"].replace("Z", "+00:00")) - now).total_seconds() / 60
+            if faltan < 5:
+                continue
             precio = 1 / p
             if con:
                 n1 = c.execute("SELECT name FROM players WHERE id=?", (m["p1_id"],)).fetchone()["name"]
@@ -99,6 +102,8 @@ async def scan():
                 if hallado is None or hallado < req:
                     continue
                 precio = hallado
+                if precio < 1.50:
+                    continue
             dup = c.execute("""SELECT 1 FROM signals WHERE match_id=? AND side=?
                                AND created_at > ?""",
                             (m["id"], side, (now - timedelta(minutes=60)).isoformat())).fetchone()

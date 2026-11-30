@@ -26,7 +26,8 @@ async def day(client, d: date):
             s1, s2 = m["side_one"], m["side_two"]
             if not s1.get("player") or not s2.get("player"):
                 continue
-            if "place" in pname(s1["player"]).lower() or "place" in pname(s2["player"]).lower():
+            n1p = pname(s1["player"]).lower(); n2p = pname(s2["player"]).lower()
+            if "place" in n1p or "place" in n2p or "final" in n1p or "final" in n2p:
                 continue
             res = m.get("results") or {}
             rows.append((
@@ -47,7 +48,7 @@ async def day(client, d: date):
             (id,start_date,tournament_id,tournament_name,place,stage_name,p1_id,p2_id,
              score1,score2,duration_ms,status,r1_before,r2_before,d1,d2)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET p1_id=CASE WHEN excluded.p1_id IN (SELECT id FROM players WHERE name LIKE '%place%') THEN matches.p1_id ELSE excluded.p1_id END, p2_id=CASE WHEN excluded.p2_id IN (SELECT id FROM players WHERE name LIKE '%place%') THEN matches.p2_id ELSE excluded.p2_id END, start_date=excluded.start_date, status=excluded.status""", rows)
+            ON CONFLICT(id) DO UPDATE SET p1_id=CASE WHEN excluded.p1_id IN (SELECT id FROM players WHERE name LIKE '%place%' OR name LIKE '%final%') THEN matches.p1_id ELSE excluded.p1_id END, p2_id=CASE WHEN excluded.p2_id IN (SELECT id FROM players WHERE name LIKE '%place%' OR name LIKE '%final%') THEN matches.p2_id ELSE excluded.p2_id END, start_date=excluded.start_date, status=excluded.status""", rows)
         c.executemany("""INSERT INTO players(id,name) VALUES(?,?)
                          ON CONFLICT(id) DO UPDATE SET name=excluded.name""", plist)
         c.commit()
