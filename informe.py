@@ -2,6 +2,8 @@ import re, httpx
 from datetime import datetime, timezone
 from db import conn
 
+STAKE = 50.0
+
 def cred():
     tok = chat = None
     for line in open(".env"):
@@ -28,19 +30,22 @@ def resumen(f, etiqueta):
     for r in f:
         if r["s1"] is None: pend += 1; continue
         gano = (r["side"] == 0 and r["s1"] > r["s2"]) or (r["side"] == 1 and r["s2"] > r["s1"])
-        if gano: g += 1; b += r["price"] * 1.03 - 1
-        else: p += 1; b -= 1
+        if gano: g += 1; b += STAKE * (r["price"] * 1.01 - 1)
+        else: p += 1; b -= STAKE
     t = g + p
-    return f"{etiqueta}: {g}G / {p}P / {pend} pendientes   ROI papel {(b/t*100 if t else 0):+.1f}%"
+    roi = (b / (t * STAKE) * 100) if t else 0.0
+    return f"{etiqueta}: {g}G / {p}P / {pend} pend.   {b:+.0f} EUR   ROI {roi:+.1f}%"
 
 hoy_f = filas(hoy)
-lineas = [f"<b>INFORME {hoy}</b>", resumen(hoy_f, "Hoy"), resumen(filas("2000-01-01"), "Total historico")]
+lineas = [f"<b>INFORME {hoy}</b> (stake {STAKE:.0f} EUR)",
+          resumen(hoy_f, "Hoy"), resumen(filas("2000-01-01"), "Total historico")]
 det = []
 for r in hoy_f:
     if r["s1"] is None: continue
     pick = r["n1"] if r["side"] == 0 else r["n2"]
     gano = (r["side"] == 0 and r["s1"] > r["s2"]) or (r["side"] == 1 and r["s2"] > r["s1"])
-    det.append(f'{r["start_date"][11:16]} {pick} {"OK" if gano else "X"} {r["s1"]}-{r["s2"]}')
+    eur = STAKE * (r["price"] * 1.01 - 1) if gano else -STAKE
+    det.append(f'{r["start_date"][11:16]} {pick} {"OK" if gano else "X"} {r["s1"]}-{r["s2"]} {eur:+.0f}')
 txt = "\n".join(lineas) + "\n\n" + "\n".join(det)
 print(txt)
 
