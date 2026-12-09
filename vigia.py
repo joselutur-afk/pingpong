@@ -49,10 +49,10 @@ def bot_log_edad():
     except Exception:
         return None
 
-IDS_AVISO_CADA = 3600  # segundos entre avisos de "sin ids prepartido"
+IDS_AVISO_CADA = 24 * 3600  # segundos entre avisos de "Stake vuelve a publicar con antelacion"
 
 fallos = []
-silenciados = []  # fallos que van al log pero no a Telegram en esta ejecucion
+info = []  # lineas solo informativas para vigia.log
 if not supervisor_vivo():
     fallos.append("supervisor caido (reinicia.py), guardia lo relanzara")
 edad = bot_log_edad()
@@ -81,27 +81,26 @@ try:
 except Exception:
     fallos.append("base no responde")
 try:
-    # Partidos en la proxima hora sin id de Stake: sin ids no hay precio prepartido
-    # ni señales prepartido (fallo silencioso del 05/12, la pagina dejo de traer proximos).
+    # Desde el 05/12 Stake publica cada partido de Czech Liga Pro solo 2-3 min antes de
+    # empezar, y la CDN no tiene probabilidades hasta entonces: no hay ids ni precio
+    # prepartido y no es un fallo nuestro (ver commit). Se vigila lo contrario: si vuelve a
+    # haber ids de partidos que empiezan en mas de 15 min, avisar para reactivar lo prepartido.
     a = datetime.now(timezone.utc)
-    rango = ((a + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    rango = ((a + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
              (a + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    prox = c.execute("SELECT COUNT(*) FROM matches WHERE start_date BETWEEN ? AND ?", rango).fetchone()[0]
     con_id = c.execute("""SELECT COUNT(*) FROM stake_ids s JOIN matches m ON m.id = s.match_id
                           WHERE m.start_date BETWEEN ? AND ?""", rango).fetchone()[0]
-    if prox >= 3 and con_id == 0:
-        msg = "sin ids prepartido (%d partidos en la proxima hora)" % prox
-        # Fallo de fondo que dura horas: a Telegram como mucho 1 vez por hora;
-        # el resto de ejecuciones solo lo anotan en vigia.log.
+    if con_id > 0:
+        msg = "Stake vuelve a publicar con antelacion: %d partidos con id a mas de 15 min de empezar" % con_id
+        # Es una buena noticia, no un fallo: mensaje aparte, como mucho 1 vez al dia.
         try:
             ultimo = float(open("vigia.ids").read())
         except Exception:
             ultimo = 0.0
         if time.time() - ultimo >= IDS_AVISO_CADA:
-            fallos.append(msg)
+            avisa("VIGIA (info): " + msg)
             open("vigia.ids", "w").write(str(time.time()))
-        else:
-            silenciados.append(msg)
+        info.append(msg)
 except Exception as e:
     fallos.append("no pude comprobar ids prepartido (" + type(e).__name__ + ")")
 ult = open("fetch.log", encoding="utf-8", errors="replace").read().splitlines()
@@ -113,7 +112,7 @@ hora = time.strftime("%Y-%m-%d %H:%M:%S")
 if fallos:
     avisa("VIGIA: " + "; ".join(fallos))
     print(hora, "; ".join(fallos), flush=True)
-elif not silenciados:
+else:
     print(hora, "ok", flush=True)
-if silenciados:
-    print(hora, "  (sin aviso, ya avisado en la ultima hora):", "; ".join(silenciados), flush=True)
+if info:
+    print(hora, "  info:", "; ".join(info), flush=True)

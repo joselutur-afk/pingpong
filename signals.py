@@ -1,4 +1,4 @@
-import asyncio, os, time
+import asyncio, os
 from datetime import datetime, timedelta, timezone
 from db import conn
 from model import predict
@@ -21,98 +21,10 @@ MAX_MP = float(os.getenv("MAX_MP", "0.93"))
 FAIR_MIN = float(os.getenv("FAIR_MIN", "1.25"))
 SCAN_MIN = float(os.getenv("SCAN_MIN", "30"))
 TOPE = int(os.getenv("TOPE", "6"))
-ODDS_CUPO = int(os.getenv("ODDS_CUPO", "20"))  # llamadas diarias a oddspapi (dia UTC)
 DIV_EXCL = set(x.strip() for x in os.getenv("DIV_EXCL", "A12,A18").split(",") if x.strip())
 
 def _div(m):
     return (m["tournament_name"] or "")[11:14]
-
-def _uso_hoy():
-    hoy = datetime.now(timezone.utc).date().isoformat()
-    try:
-        d, n = open("odds.uso").read().split()
-        n = int(n)
-    except Exception:
-        d, n = hoy, 0
-    return hoy, (n if d == hoy else 0)
-
-def _espacia():
-    # Reparte el cupo que queda hoy entre los segundos que faltan hasta medianoche UTC.
-    _, n = _uso_hoy()
-    restantes = ODDS_CUPO - n
-    if restantes <= 0:
-        return False
-    ahora = datetime.now(timezone.utc)
-    medianoche = datetime.combine(ahora.date() + timedelta(days=1), datetime.min.time(), timezone.utc)
-    seg = max(150, (medianoche - ahora).total_seconds() / restantes)
-    try:
-        t = float(open("odds.ts").read())
-    except Exception:
-        t = 0.0
-    return time.time() - t >= seg
-
-def _anota_llamada(gastada=True):
-    # odds.ts marca el ultimo intento (para espaciar); odds.uso cuenta solo las peticiones que llegaron a oddspapi.
-    open("odds.ts", "w").write(str(time.time()))
-    if gastada:
-        hoy, n = _uso_hoy()
-        open("odds.uso", "w").write(f"{hoy} {n + 1}")
-
-def _refresca_ids(c, ahora):
-    import httpx
-    clave = os.getenv("ODDSPAPI_KEY") or ""
-    tapa = lambda s: str(s).replace(clave, "<clave>") if clave else str(s)  # la clave nunca al log
-    try:
-        r = httpx.get("https://api.oddspapi.io/v4/odds-by-tournaments",
-                      params={"tournamentIds": "36349", "bookmaker": "stake",
-                              "apiKey": clave}, timeout=40)
-    except Exception as e:
-        print("oddspapi sin respuesta:", type(e).__name__, flush=True)
-        _anota_llamada(gastada=False)
-        return
-    _anota_llamada()
-    try:
-        fx = r.json()
-    except Exception:
-        print("oddspapi http", r.status_code, "no es JSON:", tapa(r.text[:200]), flush=True)
-        return
-    if not isinstance(fx, list):
-        print("oddspapi http", r.status_code, "respuesta inesperada:", tapa(fx)[:300], flush=True)
-        return
-    import vivo2
-    n_emp = 0
-    fin = (ahora + timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    ini = (ahora - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    filas = c.execute("SELECT id, p1_id, p2_id, start_date FROM matches WHERE start_date BETWEEN ? AND ?",
-                      (ini, fin)).fetchall()
-    for m in filas:
-        n1 = c.execute("SELECT name FROM players WHERE id=?", (m["p1_id"],)).fetchone()
-        n2 = c.execute("SELECT name FROM players WHERE id=?", (m["p2_id"],)).fetchone()
-        if not n1 or not n2:
-            continue
-        t1, t2 = vivo2.norm(n1["name"].split()[0]), vivo2.norm(n2["name"].split()[0])
-        if len(t1) < 3 or len(t2) < 3:
-            continue
-        for f in fx:
-            if not isinstance(f, dict):
-                continue
-            st = (f.get("bookmakerOdds") or {}).get("stake") or {}
-            slug = (st.get("bookmakerFixtureId") or "").lower()
-            fid, hora = f.get("fixtureId") or "", f.get("startTime") or ""
-            if not slug or not fid or not hora:
-                continue
-            if t1 not in slug or t2 not in slug:
-                continue
-            d = abs((vivo2.ts(hora) - vivo2.ts(m["start_date"])).total_seconds())
-            if d > 900:
-                continue
-            c.execute("""INSERT INTO stake_ids(match_id, sr_id, visto, url) VALUES(?,?,?,?)
-                         ON CONFLICT(match_id) DO UPDATE SET sr_id=excluded.sr_id, visto=excluded.visto, url=excluded.url""",
-                      (m["id"], vivo2.sr_id(fid), ahora.isoformat(), "https://stake.com/es/sports/table-tennis/czech-republic/czech-liga-pro/" + slug))
-            n_emp += 1
-            break
-    c.commit()
-    print("oddspapi", len(fx), "fixtures,", len(filas), "partidos en ventana,", n_emp, "emparejados", flush=True)
 
 async def scan():
     with conn() as c:
@@ -138,8 +50,6 @@ async def scan():
             return
         import vivo2
         _carga_ids(c, ahora=now)
-        if _espacia():
-            _refresca_ids(c, now)
         cerr = c.execute("""SELECT k.match_id, s.sr_id, m.tournament_name, k.mp, m.start_date FROM candidatos k
                             JOIN stake_ids s ON s.match_id = k.match_id
                             JOIN matches m ON m.id = k.match_id
