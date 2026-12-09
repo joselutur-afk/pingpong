@@ -1,5 +1,5 @@
-import asyncio, os, httpx, html
-from datetime import datetime, timezone
+﻿import asyncio, os, httpx, html
+from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
 from db import conn, init
 
@@ -42,13 +42,22 @@ def fmt(sig):
         r2 = c.execute("SELECT rating FROM players WHERE id=?", (m["p2_id"],)).fetchone()["rating"]
         f1, f2 = form_str(c, m["p1_id"]), form_str(c, m["p2_id"])
         n, w = h2h(c, m["p1_id"], m["p2_id"])
+        u = c.execute("SELECT url FROM stake_ids WHERE match_id=?", (sig["match_id"],)).fetchone()
+        enlace = (u["url"] if u and u["url"] else "https://stake.com/es/sports/table-tennis/czech-republic/czech-liga-pro")
     pick = n1 if sig["side"] == 0 else n2
     start = datetime.fromisoformat(m["start_date"].replace("Z", "+00:00"))
     mins = int((start - datetime.now(timezone.utc)).total_seconds() // 60)
+    try:
+        from zoneinfo import ZoneInfo
+        local = start.astimezone(ZoneInfo("Europe/Madrid"))
+    except Exception:
+        local = start.astimezone(timezone(timedelta(hours=1)))
     L = ["<b>SEÑAL</b>",
          f"PICK: <b>{html.escape(pick)}</b>",
          f"{html.escape(n1)} vs {html.escape(n2)}",
          html.escape(m["tournament_name"])]
+    if sig["tipo"]:
+        L[0] = "<b>SEÑAL EN VIVO</b>"
     if r1 and r2:
         L.append(f"Rating: {r1:.0f} vs {r2:.0f}")
     if n:
@@ -56,9 +65,9 @@ def fmt(sig):
     L += [f"Forma 5: {f1} / {f2}",
           f"Modelo <b>{sig['p_model']*100:.1f}%</b>",
           f"<b>Solo si Stake paga {sig['price']*1.01:.2f} o mas</b>",
-          (f"Empieza {start.strftime('%d/%m %H:%M')} UTC (en {mins} min)" if mins >= 0
-           else f"Empezo {start.strftime('%d/%m %H:%M')} UTC (hace {-mins} min)"),
-          f'<a href="https://stake.com/sports/table-tennis">Stake</a> - '
+          (f"Empieza {local.strftime('%d/%m %H:%M')} hora española (en {mins} min)" if mins >= 0
+           else f"Empezó {local.strftime('%d/%m %H:%M')} hora española (hace {-mins} min)"),
+          f'<a href="{enlace}">Stake</a> - '
           f'<a href="https://tt.league-pro.com/en/players/{m["p1_id"]}">ficha {html.escape(pick)}</a>']
     return "\n".join(L)
 
@@ -102,3 +111,5 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+

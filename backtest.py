@@ -1,62 +1,67 @@
-import numpy as np
-from db import conn
-from model import feats, BASE, K
+﻿import math, pickle, numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import log_loss
+from sklearn.metrics import log_loss, brier_score_loss, roc_auc_score
+from db import conn
+from model import feats, BASE, K
 
-CUT = "2026-06-01"
+CORTE = "2026-09-16T00:00:00Z"
+LN2 = math.log(2)
 
-def run():
-    c = conn()
-    rows = c.execute("""SELECT * FROM matches WHERE score1 IS NOT NULL AND score2 IS NOT NULL
-                        ORDER BY start_date""").fetchall()
-    tr = [m for m in rows if m["start_date"] < CUT]
-    te = [m for m in rows if m["start_date"] >= CUT]
-    print("train", len(tr), "test", len(te))
+def elo(r1, r2, win, marg):
+    ke = K * (0.5 + marg / 6.0)
+    exp = 1 / (1 + 10 ** ((r2 - r1) / 400))
+    return r1 + ke * ((1.0 if win else 0.0) - exp), r2 + ke * ((0.0 if win else 1.0) - (1 - exp))
 
-    ratings = {}
-    X, y = [], []
-    for m in tr:
-        r1 = ratings.get(m["p1_id"], BASE); r2 = ratings.get(m["p2_id"], BASE)
-        X.append(feats(c, m, r1, r2))
-        w = m["score1"] > m["score2"]
-        y.append(1 if w else 0)
-        exp = 1 / (1 + 10 ** ((r2 - r1) / 400))
-        ratings[m["p1_id"]] = r1 + K * ((1.0 if w else 0.0) - exp)
-        ratings[m["p2_id"]] = r2 + K * ((0.0 if w else 1.0) - (1 - exp))
-
-    sc = StandardScaler().fit(X)
-    lr = LogisticRegression(max_iter=2000).fit(sc.transform(X), y)
-    import pickle
-    pickle.dump((sc, lr, ratings), open("bt.pkl", "wb"))
-
-    probs, outs = [], []
-    for m in te:
-        r1 = ratings.get(m["p1_id"], BASE); r2 = ratings.get(m["p2_id"], BASE)
-        p = float(lr.predict_proba(sc.transform([feats(c, m, r1, r2)]))[0][1])
-        w = m["score1"] > m["score2"]
-        probs.append(p); outs.append(1 if w else 0)
-        exp = 1 / (1 + 10 ** ((r2 - r1) / 400))
-        ratings[m["p1_id"]] = r1 + K * ((1.0 if w else 0.0) - exp)
-        ratings[m["p2_id"]] = r2 + K * ((0.0 if w else 1.0) - (1 - exp))
-
-    probs, outs = np.array(probs), np.array(outs)
-    print("logloss", round(log_loss(outs, probs), 4))
-    print("\ncalibracion (prob dicha -> acierto real):")
-    for lo in np.arange(0.50, 0.80, 0.05):
-        m = (probs >= lo) & (probs < lo + 0.05)
-        if m.sum() >= 20:
-            print(f"  {lo:.2f}-{lo+0.05:.2f}  n={m.sum():5d}  real={outs[m].mean():.3f}")
-    print("\nsolo picks con prob >= 0.55:")
-    for th in (0.55, 0.60, 0.65):
-        sel = probs >= th
-        if sel.sum() >= 10:
-            print(f"  >={th}  n={sel.sum():4d}  acierto={outs[sel].mean():.3f}")
-    print("\nreves: picks del lado contrario (prob <= 0.45)")
-    sel = probs <= 0.45
-    if sel.sum() >= 10:
-        print(f"  n={sel.sum()}  acierto={(1-outs[sel]).mean():.3f}")
+def main():
+    with conn() as c:
+        rows = c.execute("SELECT * FROM matches WHERE score1 IS NOT NULL AND score2 IS NOT NULL ORDER BY start_date").fetchall()
+        ratings = {}
+        X, y = [], []
+        for i, m in enumerate(rows, 1):
+            if m["start_date"] >= CORTE:
+                break
+            if i % 20000 == 0:
+                print("  entreno", i, flush=True)
+            r1 = ratings.get(m["p1_id"], BASE); r2 = ratings.get(m["p2_id"], BASE)
+            X.append(feats(c, m, r1, r2, ratings))
+            win = m["score1"] > m["score2"]
+            y.append(1 if win else 0)
+            ratings[m["p1_id"]], ratings[m["p2_id"]] = elo(r1, r2, win, abs(m["score1"] - m["score2"]))
+        print("train", len(y), "test desde", CORTE, flush=True)
+        if len(y) < 5000:
+            print("pocos datos de entrenamiento"); return
+        sc = StandardScaler().fit(X)
+        lr = LogisticRegression(max_iter=3000).fit(sc.transform(X), y)
+        del X, y
+        p, res, bm = [], [], []
+        j = 0
+        for m in rows:
+            if m["start_date"] < CORTE:
+                continue
+            j += 1
+            if j % 2000 == 0:
+                print("  test", j, flush=True)
+            r1 = ratings.get(m["p1_id"], BASE); r2 = ratings.get(m["p2_id"], BASE)
+            x = np.array([feats(c, m, r1, r2, ratings)]).reshape(1, -1)
+            p.append(float(lr.predict_proba(sc.transform(x))[0][1]))
+            res.append(1 if m["score1"] > m["score2"] else 0)
+            ratings[m["p1_id"]], ratings[m["p2_id"]] = elo(r1, r2, res[-1] == 1, abs(m["score1"] - m["score2"]))
+        if not p:
+            print("sin test"); return
+        p = np.array(p); res = np.array(res)
+        print("n test", len(res), flush=True)
+        print("logloss modelo", round(log_loss(res, p), 4), flush=True)
+        print("logloss ln2   ", round(LN2, 4), flush=True)
+        print("brier modelo  ", round(brier_score_loss(res, p), 4), flush=True)
+        print("auc           ", round(roc_auc_score(res, p), 4), flush=True)
+        print("acierto       ", round(float(((p > 0.5) == (res == 1)).mean()), 4), flush=True)
+        print("--- calibracion por decil ---", flush=True)
+        orden = np.argsort(p)
+        for k in range(10):
+            idx = orden[int(k * len(p) / 10):int((k + 1) * len(p) / 10)]
+            if len(idx):
+                print(k, round(float(p[idx].mean()), 3), round(float(res[idx].mean()), 3), len(idx), flush=True)
 
 if __name__ == "__main__":
-    run()
+    main()

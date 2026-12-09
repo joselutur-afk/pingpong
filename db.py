@@ -1,4 +1,4 @@
-import os, sqlite3, contextlib
+﻿import os, sqlite3, contextlib
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 def conn():
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
+    c.execute("PRAGMA busy_timeout=15000")
     c.execute("PRAGMA journal_mode=WAL")
     return c
 
@@ -33,3 +34,4 @@ def init():
     with contextlib.closing(conn()) as c:
         c.executescript(SCHEMA)
         c.commit()
+

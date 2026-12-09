@@ -1,0 +1,6 @@
+s = open("signals.py", encoding="utf-8").read()
+s = s.replace("precio = 1 / (mp * 1.06)", "precio = 1 / (mp * 1.06)\n            e = p * precio - 1\n            if e < 0.10 or e > 0.30:\n                continue")
+s = s.replace("p * precio - 1, now.isoformat()", "e, now.isoformat()")
+s = s.replace("if e <= 0.01 or e > 0.35:", "if e < 0.10 or e > 0.30:")
+open("signals.py", "w", encoding="utf-8").write(s)
+print("ok")

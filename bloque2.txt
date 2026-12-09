@@ -1,0 +1,17 @@
+﻿                m2 = c.execute("SELECT id FROM matches WHERE id=?", (r["match_id"],)).fetchone()
+                if m2:
+                    for lado, pv, pm in (
+                        (0, est["p1"], c.execute("SELECT p_model FROM candidatos WHERE match_id=? AND side=0", (r["match_id"],)).fetchone()),
+                        (1, est["p2"], c.execute("SELECT p_model FROM candidatos WHERE match_id=? AND side=1", (r["match_id"],)).fetchone())):
+                        if not pm:
+                            continue
+                        p = pm["p_model"]
+                        if not (0.45 <= p <= 0.85) or pv > 0.90:
+                            continue
+                        pvivo = 1 / pv
+                        if p * pvivo - 1 <= 0.01:
+                            continue
+                        if c.execute("SELECT 1 FROM signals WHERE match_id=? AND side=? AND tipo=1", (r["match_id"], lado)).fetchone():
+                            continue
+                        c.execute("INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado,tipo) VALUES(?,?,?,?,?,?,?,1)",
+                                  (r["match_id"], lado, p, 1 / p, p * pvivo - 1, now.isoformat(), pvivo))

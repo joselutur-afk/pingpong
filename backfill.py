@@ -66,4 +66,8 @@ async def main(start: date, end: date):
             d += timedelta(days=1)
 
 if __name__ == "__main__":
-    asyncio.run(main(date.fromisoformat(sys.argv[1]), date.fromisoformat(sys.argv[2])))
+    if len(sys.argv) >= 3:
+        a, b = date.fromisoformat(sys.argv[1]), date.fromisoformat(sys.argv[2])
+    else:
+        a = date.today(); b = a + timedelta(days=1)
+    asyncio.run(main(a, b))

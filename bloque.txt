@@ -1,0 +1,20 @@
+﻿            mp = None
+            if fila:
+                est = vivo2.estado_cache(fila["sr_id"])
+                if est == "caducado":
+                    print("TOKEN CADUCADO: renueva stake.tok", flush=True)
+                if isinstance(est, dict) and est["disponible"]:
+                    mp = est["p1"] if side == 0 else est["p2"]
+            c.execute("""INSERT INTO candidatos(match_id, side, p_model, mp0, mp, paso, ts)
+                         VALUES(?,?,?,?,?,?,?)
+                         ON CONFLICT(match_id, side) DO UPDATE SET
+                           mp=excluded.mp, paso=excluded.paso, ts=excluded.ts""",
+                      (m["id"], side, p, mp, mp,
+                       (None if mp is None else (1 if p / mp > 1.08 else 0)), now.isoformat()))
+            if mp is None:
+                continue
+            if mp > 0.90:
+                continue
+            if p / mp <= 1.08:
+                continue
+            precio = 1 / (mp * 1.08)

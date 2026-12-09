@@ -1,0 +1,12 @@
+import re
+s=open("ids.py",encoding="utf-8").read()
+s=s.replace("def fixtures(html):","def urls(html):\n m={}\n for u,e in re.findall(r'\"url\":\"(https://stake\\.com/[^\"]*?/(\\d{13})-[^\"]+)\"',html):\n  m[e]=u\n return m\n\n\n\ndef fixtures(html):")
+s=s.replace("    fx = []","    um = urls(html)\n    fx = []")
+s=s.replace("fx.append((srid, nombre, ts(hora)))","fx.append((srid, nombre, ts(hora), um.get(str(int(ts(hora).timestamp() * 1000)), \"\")))")
+s=s.replace("for srid, nombre, dt_fx in fx:","for srid, nombre, dt_fx, uurl in fx:")
+s=s.replace("sr_id TEXT, visto TEXT)","sr_id TEXT, visto TEXT, url TEXT)")
+s=s.replace("INSERT INTO stake_ids(match_id, sr_id, visto)","INSERT INTO stake_ids(match_id, sr_id, visto, url)")
+s=s.replace("VALUES(?,?,?) ON CONFLICT(match_id) DO UPDATE SET sr_id=excluded.sr_id, visto=excluded.visto\", (m[\"id\"], srid, ahora.isoformat())","VALUES(?,?,?,?) ON CONFLICT(match_id) DO UPDATE SET sr_id=excluded.sr_id, visto=excluded.visto, url=excluded.url\", (m[\"id\"], srid, ahora.isoformat(), uurl))")
+s=s.replace('    c.execute("DELETE FROM stake_ids WHERE visto < ?",','    try:\n        c.execute("ALTER TABLE stake_ids ADD COLUMN url TEXT")\n    except Exception:\n        pass\n    c.execute("DELETE FROM stake_ids WHERE visto < ?",')
+open("ids.py","w",encoding="utf-8").write(s)
+print("ids ok")

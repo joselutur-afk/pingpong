@@ -1,4 +1,4 @@
-import math, pickle, re, numpy as np
+﻿import math, pickle, re, numpy as np
 from datetime import datetime, timedelta
 from db import conn
 
@@ -45,8 +45,8 @@ def h2h_pack(c, a, b, ts):
         wsum += w * win; nsum += w; msum += w * marg
     return (wsum + 1.25) / (nsum + 2.5), msum / (nsum + 1.5), math.log1p(len(rows))
 
-def form_adj(c, pid, ts):
-    rows = c.execute("""SELECT h.score1 s1, h.score2 s2, h.p1_id p1,
+def form_adj(c, pid, ts, ratings=None):
+    rows = c.execute("""SELECT h.score1 s1, h.score2 s2, h.p1_id p1, h.p2_id p2,
                                COALESCE(pa.rating,1000) r1, COALESCE(pb.rating,1000) r2
                         FROM matches h JOIN players pa ON pa.id=h.p1_id
                                        JOIN players pb ON pb.id=h.p2_id
@@ -56,7 +56,12 @@ def form_adj(c, pid, ts):
     if not rows: return 0.0
     s = 0.0
     for r in rows:
-        own, opp = (r["r1"], r["r2"]) if r["p1"] == pid else (r["r2"], r["r1"])
+        if ratings is not None:
+            own = ratings.get(r["p1"], BASE); opp = ratings.get(r["p2"], BASE)
+            if r["p1"] != pid:
+                own, opp = opp, own
+        else:
+            own, opp = (r["r1"], r["r2"]) if r["p1"] == pid else (r["r2"], r["r1"])
         exp = 1 / (1 + 10 ** ((opp - own) / 400))
         win = 1.0 if ((r["p1"] == pid) == (r["s1"] > r["s2"])) else 0.0
         s += win - exp
@@ -82,7 +87,7 @@ def after_loss(c, pid, ts):
         if (rows[i]["p1"] == pid) == (rows[i]["s1"] > rows[i]["s2"]): w += 1
     return (w + 1.5) / (n + 4.0)
 
-def feats(c, m, e1, e2):
+def feats(c, m, e1, e2, ratings=None):
     ts = m["start_date"]
     dt = _dt(ts)
     d = divnum(m["tournament_name"])
@@ -95,7 +100,7 @@ def feats(c, m, e1, e2):
         rest_h(c, m["p1_id"], ts) - rest_h(c, m["p2_id"], ts),
         float(n24(c, m["p1_id"], ts) - n24(c, m["p2_id"], ts)),
         hd, hm, hn,
-        form_adj(c, m["p1_id"], ts) - form_adj(c, m["p2_id"], ts),
+        form_adj(c, m["p1_id"], ts, ratings) - form_adj(c, m["p2_id"], ts, ratings),
         div_wr(c, m["p1_id"], d, ts) - div_wr(c, m["p2_id"], d, ts),
         after_loss(c, m["p1_id"], ts) - after_loss(c, m["p2_id"], ts),
     ]
@@ -113,7 +118,7 @@ def dataset(c):
             print("  procesados", i, "de", tot, flush=True)
         r1 = ratings.get(m["p1_id"], BASE)
         r2 = ratings.get(m["p2_id"], BASE)
-        X.append(feats(c, m, r1, r2))
+        X.append(feats(c, m, r1, r2, ratings))
         win = m["score1"] > m["score2"]
         y.append(1 if win else 0)
         marg = abs(m["score1"] - m["score2"])
@@ -144,10 +149,10 @@ def cur(c, pid):
     r = c.execute("SELECT rating FROM players WHERE id=?", (pid,)).fetchone()
     return (r["rating"] if r and r["rating"] is not None else BASE)
 
-def predict(c, m):
+def predict(c, m, ratings=None):
     obj = pickle.load(open("model.pkl", "rb"))
     sc, lr = obj[0], obj[1]
-    x = np.array([feats(c, m, cur(c, m["p1_id"]), cur(c, m["p2_id"]))]).reshape(1, -1)
+    x = np.array([feats(c, m, _e(c, m["p1_id"], ratings), _e(c, m["p2_id"], ratings), ratings)]).reshape(1, -1)
     p = float(lr.predict_proba(sc.transform(x))[0][1])
     if len(obj) > 2 and obj[2] is not None:
         p = float(obj[2].predict([p])[0])
@@ -176,3 +181,7 @@ def calibrate():
     print("logloss calibrado", round(log_loss(y[b:], iso.predict(pt)), 4))
     pickle.dump((sc, lr, iso), open("model.pkl", "wb"))
     print("calibracion guardada")
+
+
+def _e(c, pid, ratings):
+    return cur(c, pid) if ratings is None else ratings.get(pid, BASE)

@@ -16,36 +16,44 @@ def cred():
 c = conn()
 hoy = datetime.now(timezone.utc).date().isoformat()
 
-def filas(desde):
-    return c.execute("""SELECT s.side, MIN(s.price) price, m.score1 s1, m.score2 s2,
-                               m.start_date, a.name n1, b.name n2
-                        FROM signals s JOIN matches m ON m.id=s.match_id
-                        JOIN players a ON a.id=m.p1_id JOIN players b ON b.id=m.p2_id
-                        WHERE m.start_date >= ?
-                        GROUP BY s.match_id, s.side
-                        ORDER BY m.start_date""", (desde,)).fetchall()
+def filas(desde, filtradas):
+    q = """SELECT s.side, MIN(s.price) price, MAX(s.price_mercado) pm, MAX(s.edge) edge, m.score1 s1, m.score2 s2,
+                  m.start_date, a.name n1, b.name n2
+           FROM signals s JOIN matches m ON m.id=s.match_id
+           JOIN players a ON a.id=m.p1_id JOIN players b ON b.id=m.p2_id
+           WHERE m.start_date >= ?"""
+    if filtradas:
+        q += " AND s.tipo=0"
+    q += " GROUP BY s.match_id, s.side ORDER BY m.start_date"
+    return c.execute(q, (desde,)).fetchall()
 
 def resumen(f, etiqueta):
     g = p = pend = 0; b = 0.0
     for r in f:
         if r["s1"] is None: pend += 1; continue
         gano = (r["side"] == 0 and r["s1"] > r["s2"]) or (r["side"] == 1 and r["s2"] > r["s1"])
-        if gano: g += 1; b += STAKE * (r["price"] * 1.01 - 1)
+        pr = r["price"] or r["pm"]
+        if gano: g += 1; b += STAKE * (pr - 1)
         else: p += 1; b -= STAKE
     t = g + p
     roi = (b / (t * STAKE) * 100) if t else 0.0
     return f"{etiqueta}: {g}G / {p}P / {pend} pend.   {b:+.0f} EUR   ROI {roi:+.1f}%"
 
-hoy_f = filas(hoy)
+hoy_f = filas(hoy, False)
 lineas = [f"<b>INFORME {hoy}</b> (stake {STAKE:.0f} EUR)",
-          resumen(hoy_f, "Hoy"), resumen(filas("2000-01-01"), "Total historico")]
+          resumen(filas(hoy, True), "Hoy PREMATCH"),
+          resumen(hoy_f, "Hoy todas"),
+          resumen(filas("2000-01-01", True), "Total prematch"),
+          resumen(filas("2000-01-01", False), "Total todas")]
 det = []
 for r in hoy_f:
     if r["s1"] is None: continue
     pick = r["n1"] if r["side"] == 0 else r["n2"]
     gano = (r["side"] == 0 and r["s1"] > r["s2"]) or (r["side"] == 1 and r["s2"] > r["s1"])
-    eur = STAKE * (r["price"] * 1.01 - 1) if gano else -STAKE
-    det.append(f'{r["start_date"][11:16]} {pick} {"OK" if gano else "X"} {r["s1"]}-{r["s2"]} {eur:+.0f}')
+    pr = r["price"] or r["pm"]
+    eur = STAKE * (pr - 1) if gano else -STAKE
+    marca = "F" if (r["edge"] or 0) > 0 else "-"
+    det.append(f'{r["start_date"][11:16]} {marca} {pick} {"OK" if gano else "X"} {r["s1"]}-{r["s2"]} {eur:+.0f}')
 txt = "\n".join(lineas) + "\n\n" + "\n".join(det)
 print(txt)
 
