@@ -60,21 +60,27 @@ def _anota_llamada(gastada=True):
 
 def _refresca_ids(c, ahora):
     import httpx
+    clave = os.getenv("ODDSPAPI_KEY") or ""
+    tapa = lambda s: str(s).replace(clave, "<clave>") if clave else str(s)  # la clave nunca al log
     try:
         r = httpx.get("https://api.oddspapi.io/v4/odds-by-tournaments",
                       params={"tournamentIds": "36349", "bookmaker": "stake",
-                              "apiKey": os.getenv("ODDSPAPI_KEY")}, timeout=40)
-    except Exception:
+                              "apiKey": clave}, timeout=40)
+    except Exception as e:
+        print("oddspapi sin respuesta:", type(e).__name__, flush=True)
         _anota_llamada(gastada=False)
         return
     _anota_llamada()
     try:
         fx = r.json()
     except Exception:
+        print("oddspapi http", r.status_code, "no es JSON:", tapa(r.text[:200]), flush=True)
         return
     if not isinstance(fx, list):
+        print("oddspapi http", r.status_code, "respuesta inesperada:", tapa(fx)[:300], flush=True)
         return
     import vivo2
+    n_emp = 0
     fin = (ahora + timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
     ini = (ahora - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
     filas = c.execute("SELECT id, p1_id, p2_id, start_date FROM matches WHERE start_date BETWEEN ? AND ?",
@@ -103,8 +109,10 @@ def _refresca_ids(c, ahora):
             c.execute("""INSERT INTO stake_ids(match_id, sr_id, visto, url) VALUES(?,?,?,?)
                          ON CONFLICT(match_id) DO UPDATE SET sr_id=excluded.sr_id, visto=excluded.visto, url=excluded.url""",
                       (m["id"], vivo2.sr_id(fid), ahora.isoformat(), "https://stake.com/es/sports/table-tennis/czech-republic/czech-liga-pro/" + slug))
+            n_emp += 1
             break
     c.commit()
+    print("oddspapi", len(fx), "fixtures,", len(filas), "partidos en ventana,", n_emp, "emparejados", flush=True)
 
 async def scan():
     with conn() as c:

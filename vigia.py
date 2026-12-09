@@ -1,4 +1,5 @@
 import os, time, ctypes, arregla
+from datetime import datetime, timedelta, timezone
 import httpx
 from db import conn
 
@@ -76,6 +77,19 @@ try:
         fallos.append("sin ids")
 except Exception:
     fallos.append("base no responde")
+try:
+    # Partidos en la proxima hora sin id de Stake: sin ids no hay precio prepartido
+    # ni señales prepartido (fallo silencioso del 05/12, la pagina dejo de traer proximos).
+    a = datetime.now(timezone.utc)
+    rango = ((a + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             (a + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    prox = c.execute("SELECT COUNT(*) FROM matches WHERE start_date BETWEEN ? AND ?", rango).fetchone()[0]
+    con_id = c.execute("""SELECT COUNT(*) FROM stake_ids s JOIN matches m ON m.id = s.match_id
+                          WHERE m.start_date BETWEEN ? AND ?""", rango).fetchone()[0]
+    if prox >= 3 and con_id == 0:
+        fallos.append("sin ids prepartido (%d partidos en la proxima hora)" % prox)
+except Exception as e:
+    fallos.append("no pude comprobar ids prepartido (" + type(e).__name__ + ")")
 ult = open("fetch.log", encoding="utf-8", errors="replace").read().splitlines()
 ult = [x for x in ult if x.strip()][-1]
 if "http 200" not in ult and time.time() - os.path.getmtime("pagina.html") > 2400:
