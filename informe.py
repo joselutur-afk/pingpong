@@ -1,8 +1,20 @@
-import re, httpx
-from datetime import datetime, timezone
+import os, re, sys, httpx
+from datetime import datetime, timedelta, timezone
 from db import conn
 
-STAKE = 50.0
+# Uso: python informe.py            -> imprime y envia a Telegram
+#      python informe.py --prueba   -> solo imprime (para revisar sin enviar)
+
+def env(k, defecto=None):
+    if os.environ.get(k):  # el entorno manda sobre .env (util para pruebas)
+        return os.environ[k]
+    try:
+        for line in open(".env", encoding="utf-8"):
+            if line.startswith(k + "="):
+                return line.strip().split("=", 1)[1]
+    except Exception:
+        pass
+    return defecto
 
 def cred():
     tok = chat = None
@@ -13,50 +25,88 @@ def cred():
         elif re.fullmatch(r"-?\d{8,12}", v) and "CHAT" in k.upper(): chat = v
     return tok, chat
 
+# Stake de referencia y punto de corte, en .env. Para resetear el informe basta con cambiar
+# INFORME_DESDE (fecha ISO con zona, p. ej. 2026-12-09T21:00+01:00). Los datos no se borran.
+STAKE = float(env("INFORME_STAKE", "100"))
+DESDE = datetime.fromisoformat(env("INFORME_DESDE", "2000-01-01T00:00+00:00"))
+if DESDE.tzinfo is None:
+    DESDE = DESDE.astimezone()  # sin zona: hora local del PC
+DESDE_UTC = DESDE.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
 c = conn()
-hoy = datetime.now(timezone.utc).date().isoformat()
+ahora = datetime.now(timezone.utc)
+loc = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone()
+utc = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
-def filas(desde, filtradas):
-    q = """SELECT s.side, MIN(s.price) price, MAX(s.price_mercado) pm, MAX(s.edge) edge, m.score1 s1, m.score2 s2,
-                  m.start_date, a.name n1, b.name n2
-           FROM signals s JOIN matches m ON m.id=s.match_id
-           JOIN players a ON a.id=m.p1_id JOIN players b ON b.id=m.p2_id
-           WHERE m.start_date >= ?"""
-    if filtradas:
-        q += " AND s.tipo=0"
-    q += " GROUP BY s.match_id, s.side ORDER BY m.start_date"
-    return c.execute(q, (desde,)).fetchall()
+def filas(desde_utc):
+    # Una fila por partido, lado y tipo (0 prepartido, 1 en vivo): la primera senal de cada uno.
+    # Precio = price_mercado, la cuota real de Stake (en vivo, price es la cuota justa del modelo).
+    return c.execute("""SELECT s.tipo, s.side, s.price_mercado pm, s.price, s.edge, s.created_at,
+                               m.score1 s1, m.score2 s2, m.start_date, a.name n1, b.name n2
+                        FROM signals s JOIN matches m ON m.id = s.match_id
+                        JOIN players a ON a.id = m.p1_id JOIN players b ON b.id = m.p2_id
+                        WHERE s.id IN (SELECT MIN(id) FROM signals WHERE created_at >= ?
+                                       GROUP BY match_id, side, tipo)
+                        ORDER BY m.start_date, s.tipo""", (desde_utc,)).fetchall()
 
-def resumen(f, etiqueta):
-    g = p = pend = 0; b = 0.0
+def gano(r):
+    return (r["side"] == 0 and r["s1"] > r["s2"]) or (r["side"] == 1 and r["s2"] > r["s1"])
+
+def cuota(r):
+    return r["pm"] or r["price"]
+
+def cuenta(f):
+    g = p = pend = 0; eur = 0.0
     for r in f:
         if r["s1"] is None: pend += 1; continue
-        gano = (r["side"] == 0 and r["s1"] > r["s2"]) or (r["side"] == 1 and r["s2"] > r["s1"])
-        pr = r["price"] or r["pm"]
-        if gano: g += 1; b += STAKE * (pr - 1)
-        else: p += 1; b -= STAKE
-    t = g + p
-    roi = (b / (t * STAKE) * 100) if t else 0.0
-    return f"{etiqueta}: {g}G / {p}P / {pend} pend.   {b:+.0f} EUR   ROI {roi:+.1f}%"
+        if gano(r): g += 1; eur += STAKE * (cuota(r) - 1)
+        else: p += 1; eur -= STAKE
+    roi = eur / ((g + p) * STAKE) * 100 if g + p else 0.0
+    return g, p, pend, eur, roi
 
-hoy_f = filas(hoy, False)
-lineas = [f"<b>INFORME {hoy}</b> (stake {STAKE:.0f} EUR)",
-          resumen(filas(hoy, True), "Hoy PREMATCH"),
-          resumen(hoy_f, "Hoy todas"),
-          resumen(filas("2000-01-01", True), "Total prematch"),
-          resumen(filas("2000-01-01", False), "Total todas")]
+def tabla(f):
+    out = ["            G-P  pend     EUR     ROI"]
+    for nombre, sub in (("Prepartido", [r for r in f if r["tipo"] == 0]),
+                        ("En vivo", [r for r in f if r["tipo"] == 1]),
+                        ("Total", f)):
+        g, p, pend, eur, roi = cuenta(sub)
+        if nombre == "Total":
+            out.append("-" * 37)
+        gp = f"{g}-{p}"
+        out.append(f"{nombre:<10} {gp:>5} {pend:>5} {eur:>+7.0f} {roi:>+6.1f}%" if g + p else
+                   f"{nombre:<10} {gp:>5} {pend:>5} {'-':>7} {'-':>7}")
+    return "\n".join(out)
+
+def corto(nombre):
+    # "Bilek Z" -> "Bilek Z"; recorta apellidos largos para que la linea quepa en el movil
+    return nombre[:14]
+
+inicio24 = max(DESDE, ahora - timedelta(hours=24))
+f24, fall = filas(utc(inicio24)), filas(DESDE_UTC)
+
 det = []
-for r in hoy_f:
-    if r["s1"] is None: continue
-    pick = r["n1"] if r["side"] == 0 else r["n2"]
-    gano = (r["side"] == 0 and r["s1"] > r["s2"]) or (r["side"] == 1 and r["s2"] > r["s1"])
-    pr = r["price"] or r["pm"]
-    eur = STAKE * (pr - 1) if gano else -STAKE
-    marca = "F" if (r["edge"] or 0) > 0 else "-"
-    det.append(f'{r["start_date"][11:16]} {marca} {pick} {"OK" if gano else "X"} {r["s1"]}-{r["s2"]} {eur:+.0f}')
-txt = "\n".join(lineas) + "\n\n" + "\n".join(det)
+for r in f24:
+    pick = corto(r["n1"] if r["side"] == 0 else r["n2"])
+    tipo = "PRE " if r["tipo"] == 0 else "VIVO"
+    hora = loc(r["start_date"]).strftime("%H:%M")
+    if r["s1"] is None:
+        det.append(f"{hora} {tipo} .. {pick:<14} {'':>3} {'pend.':>5}  @{cuota(r):.2f}")
+        continue
+    eur = STAKE * (cuota(r) - 1) if gano(r) else -STAKE
+    det.append(f"{hora} {tipo} {'OK' if gano(r) else 'X '} {pick:<14} {r['s1']}-{r['s2']} {eur:>+5.0f}  @{cuota(r):.2f}")
+
+h = lambda d: d.astimezone().strftime("%d/%m %H:%M")
+txt = (f"<b>INFORME {ahora.astimezone().strftime('%d/%m %H:%M')}</b>\n"
+       f"Stake {STAKE:.0f} EUR  ·  contando desde {h(DESDE)}\n\n"
+       f"<b>Ultimas 24 h</b> (desde {h(inicio24)})\n<pre>{tabla(f24)}</pre>\n"
+       f"<b>Acumulado</b> (desde {h(DESDE)})\n<pre>{tabla(fall)}</pre>")
+if det:
+    txt += "\n<b>Detalle 24 h</b>\n<pre>" + "\n".join(det) + "</pre>"
 print(txt)
 
+if "--prueba" in sys.argv:
+    print("\n(prueba: no se envia)")
+    raise SystemExit
 tok, chat = cred()
 if tok and chat:
     try:
@@ -64,6 +114,6 @@ if tok and chat:
                    json={"chat_id": chat, "text": txt, "parse_mode": "HTML"}, timeout=30)
         print("\nenviado")
     except Exception as e:
-        print("\nfallo envio:", e)
+        print("\nfallo envio:", type(e).__name__)
 else:
     print("\nsin credenciales, solo consola")
