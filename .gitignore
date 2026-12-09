@@ -10,3 +10,10 @@ venv/
 *.tok
 nulate
 nulpowershell
+
+.env
+.env.bak
+*.bak
+*.db-shm
+*.db-wal
+*.db-journal
