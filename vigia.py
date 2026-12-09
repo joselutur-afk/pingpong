@@ -1,4 +1,4 @@
-import os, time, subprocess, relanza, arregla
+import os, time, subprocess, ctypes, arregla
 import httpx
 from db import conn
 
@@ -26,13 +26,34 @@ def ultima_ok():
         return False
     return False
 
+def supervisor_vivo():
+    # Mismo mutex que crea reinicia.py: si existe, el supervisor esta corriendo.
+    # vigia no relanza nada; de eso se encargan guardia.cmd -> reinicia.py.
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    h = k.OpenMutexW(0x00100000, False, "Global\\PingpongSupervisor")  # SYNCHRONIZE
+    if h:
+        k.CloseHandle(h)
+        return True
+    return ctypes.get_last_error() == 5  # acceso denegado: existe pero es de otro contexto
+
+def cuenta_bot():
+    try:
+        return subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*bot.py*' }).Count"], capture_output=True, text=True, timeout=90).stdout.strip()
+    except Exception as e:
+        return "error " + type(e).__name__
+
 fallos = []
-sal = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*bot.py*' }).Count"], capture_output=True, text=True, timeout=90).stdout.strip()
+if not supervisor_vivo():
+    fallos.append("supervisor caido (reinicia.py), guardia lo relanzara")
+sal = cuenta_bot()
+if sal == "0":
+    time.sleep(15)  # reinicia.py relanza bot.py a los 5 s de una caida
+    sal = cuenta_bot()
 try:
     if int(sal) < 1:
-        fallos.append("bot caido"); relanza.re()
-except Exception:
-    fallos.append("no pude contar el bot")
+        fallos.append("bot.py no aparece")
+except ValueError:
+    fallos.append("no pude contar el bot (" + sal[:80] + ")")
 try:
     t = open("stake.tok").read().strip()
     exp = int(t.split("~")[0].split("=")[1])

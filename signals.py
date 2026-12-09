@@ -21,45 +21,42 @@ MAX_MP = float(os.getenv("MAX_MP", "0.93"))
 FAIR_MIN = float(os.getenv("FAIR_MIN", "1.25"))
 SCAN_MIN = float(os.getenv("SCAN_MIN", "30"))
 TOPE = int(os.getenv("TOPE", "6"))
+ODDS_CUPO = int(os.getenv("ODDS_CUPO", "20"))  # llamadas diarias a oddspapi (dia UTC)
 DIV_EXCL = set(x.strip() for x in os.getenv("DIV_EXCL", "A12,A18").split(",") if x.strip())
 
 def _div(m):
     return (m["tournament_name"] or "")[11:14]
 
-def _espacia():
+def _uso_hoy():
     hoy = datetime.now(timezone.utc).date().isoformat()
     try:
         d, n = open("odds.uso").read().split()
         n = int(n)
     except Exception:
         d, n = hoy, 0
-    if d != hoy:
-        n = 0
-    restantes = max(1, 20 - n)
-    horas = max(0.5, 24 - datetime.now(timezone.utc).hour)
-    seg = max(150, horas * 3600 / restantes)
+    return hoy, (n if d == hoy else 0)
+
+def _espacia():
+    # Reparte el cupo que queda hoy entre los segundos que faltan hasta medianoche UTC.
+    _, n = _uso_hoy()
+    restantes = ODDS_CUPO - n
+    if restantes <= 0:
+        return False
+    ahora = datetime.now(timezone.utc)
+    medianoche = datetime.combine(ahora.date() + timedelta(days=1), datetime.min.time(), timezone.utc)
+    seg = max(150, (medianoche - ahora).total_seconds() / restantes)
     try:
         t = float(open("odds.ts").read())
     except Exception:
         t = 0.0
-    if time.time() - t < seg:
-        return False
-    open("odds.ts", "w").write(str(time.time()))
-    return True
+    return time.time() - t >= seg
 
-def _cupo(tope=8):
-    hoy = datetime.now(timezone.utc).date().isoformat()
-    try:
-        d, n = open("odds.uso").read().split()
-        n = int(n)
-    except Exception:
-        d, n = hoy, 0
-    if d != hoy:
-        d, n = hoy, 0
-    if n >= tope:
-        return False
-    open("odds.uso", "w").write(f"{d} {n + 1}")
-    return True
+def _anota_llamada(gastada=True):
+    # odds.ts marca el ultimo intento (para espaciar); odds.uso cuenta solo las peticiones que llegaron a oddspapi.
+    open("odds.ts", "w").write(str(time.time()))
+    if gastada:
+        hoy, n = _uso_hoy()
+        open("odds.uso", "w").write(f"{hoy} {n + 1}")
 
 def _refresca_ids(c, ahora):
     import httpx
@@ -67,6 +64,11 @@ def _refresca_ids(c, ahora):
         r = httpx.get("https://api.oddspapi.io/v4/odds-by-tournaments",
                       params={"tournamentIds": "36349", "bookmaker": "stake",
                               "apiKey": os.getenv("ODDSPAPI_KEY")}, timeout=40)
+    except Exception:
+        _anota_llamada(gastada=False)
+        return
+    _anota_llamada()
+    try:
         fx = r.json()
     except Exception:
         return
