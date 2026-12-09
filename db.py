@@ -14,14 +14,31 @@ CREATE TABLE IF NOT EXISTS matches(
   ingested_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_m_start ON matches(start_date);
 CREATE INDEX IF NOT EXISTS idx_m_players ON matches(p1_id, p2_id);
+CREATE INDEX IF NOT EXISTS ix_m_p1s ON matches(p1_id, start_date);
+CREATE INDEX IF NOT EXISTS ix_m_p2s ON matches(p2_id, start_date);
 CREATE TABLE IF NOT EXISTS odds(
   match_id INT, book TEXT, p1 REAL, p2 REAL, ts TEXT);
 CREATE INDEX IF NOT EXISTS idx_o_match ON odds(match_id);
 CREATE TABLE IF NOT EXISTS signals(
   id INTEGER PRIMARY KEY AUTOINCREMENT, match_id INT, side INT, p_model REAL,
-  price REAL, edge REAL, created_at TEXT, sent INT DEFAULT 0);
+  price REAL, edge REAL, created_at TEXT, sent INT DEFAULT 0,
+  price_mercado REAL, tipo INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS stake_ids(
+  match_id INTEGER PRIMARY KEY, sr_id TEXT, visto TEXT, url TEXT);
+CREATE TABLE IF NOT EXISTS candidatos(
+  match_id INT, side INT, p_model REAL, mp REAL, paso INT, ts TEXT, mp0 REAL,
+  PRIMARY KEY(match_id, side));
 """
+
+# Columnas añadidas despues de crear la tabla: CREATE TABLE IF NOT EXISTS no
+# las agrega a una base antigua, asi que init() las añade si faltan.
+MIGRACIONES = [
+    ("signals", "price_mercado", "REAL"),
+    ("signals", "tipo", "INT DEFAULT 0"),
+    ("stake_ids", "url", "TEXT"),
+    ("candidatos", "mp0", "REAL"),
+]
 
 def conn():
     c = sqlite3.connect(DB)
@@ -33,5 +50,8 @@ def conn():
 def init():
     with contextlib.closing(conn()) as c:
         c.executescript(SCHEMA)
+        for tabla, col, tipo in MIGRACIONES:
+            if col not in [r[1] for r in c.execute(f"PRAGMA table_info({tabla})")]:
+                c.execute(f"ALTER TABLE {tabla} ADD COLUMN {col} {tipo}")
         c.commit()
 
