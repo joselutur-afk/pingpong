@@ -1,5 +1,8 @@
 ﻿edgeprofile/
 respaldos/
+backups/
+odds.ts
+odds.uso
 *.db
 *.pkl
 *.log
