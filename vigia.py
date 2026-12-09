@@ -1,4 +1,4 @@
-import os, time, subprocess, ctypes, arregla
+import os, time, ctypes, arregla
 import httpx
 from db import conn
 
@@ -36,36 +36,25 @@ def supervisor_vivo():
         return True
     return ctypes.get_last_error() == 5  # acceso denegado: existe pero es de otro contexto
 
-diag = []  # detalle crudo del conteo, solo para el log
+# El bot escribe en bot.log en cada escaneo (SCAN_MIN, 5 min). No se mira la
+# linea de comandos del proceso: si el bot corre elevado y vigia no, Windows
+# la devuelve vacia y daba falsas alarmas "bot.py no aparece".
+BOT_LOG_MAX = 20 * 60
 
-def cuenta_bot():
+def bot_log_edad():
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*bot.py*' }).Count"], capture_output=True, text=True, timeout=90)
-        diag.append("rc=%s out=%r err=%r" % (r.returncode, r.stdout.strip()[:80], r.stderr.strip()[:200]))
-        return r.stdout.strip()
-    except Exception as e:
-        diag.append("excepcion " + repr(e)[:200])
-        return "error " + type(e).__name__
-
-def diag_python():
-    # cuantos python.exe ve este contexto y cuantos sin CommandLine visible
-    try:
-        return subprocess.run(["powershell", "-NoProfile", "-Command", "$p = @(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\"); '{0} python, {1} sin CommandLine' -f $p.Count, @($p | Where-Object { -not $_.CommandLine }).Count"], capture_output=True, text=True, timeout=90).stdout.strip()
-    except Exception as e:
-        return "diag fallo " + type(e).__name__
+        return time.time() - os.path.getmtime("bot.log")
+    except Exception:
+        return None
 
 fallos = []
 if not supervisor_vivo():
     fallos.append("supervisor caido (reinicia.py), guardia lo relanzara")
-sal = cuenta_bot()
-if sal == "0":
-    time.sleep(15)  # reinicia.py relanza bot.py a los 5 s de una caida
-    sal = cuenta_bot()
-try:
-    if int(sal) < 1:
-        fallos.append("bot.py no aparece")
-except ValueError:
-    fallos.append("no pude contar el bot (" + sal[:80] + ")")
+edad = bot_log_edad()
+if edad is None:
+    fallos.append("sin bot.log")
+elif edad > BOT_LOG_MAX:
+    fallos.append("bot.log sin escribir hace " + str(int(edad // 60)) + " min")
 try:
     t = open("stake.tok").read().strip()
     exp = int(t.split("~")[0].split("=")[1])
@@ -98,5 +87,3 @@ if fallos:
     print(hora, "; ".join(fallos), flush=True)
 else:
     print(hora, "ok", flush=True)
-if any("bot" in f for f in fallos):
-    print(hora, "  conteo:", " | ".join(diag), "|", diag_python(), flush=True)
