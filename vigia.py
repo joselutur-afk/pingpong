@@ -36,11 +36,23 @@ def supervisor_vivo():
         return True
     return ctypes.get_last_error() == 5  # acceso denegado: existe pero es de otro contexto
 
+diag = []  # detalle crudo del conteo, solo para el log
+
 def cuenta_bot():
     try:
-        return subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*bot.py*' }).Count"], capture_output=True, text=True, timeout=90).stdout.strip()
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*bot.py*' }).Count"], capture_output=True, text=True, timeout=90)
+        diag.append("rc=%s out=%r err=%r" % (r.returncode, r.stdout.strip()[:80], r.stderr.strip()[:200]))
+        return r.stdout.strip()
     except Exception as e:
+        diag.append("excepcion " + repr(e)[:200])
         return "error " + type(e).__name__
+
+def diag_python():
+    # cuantos python.exe ve este contexto y cuantos sin CommandLine visible
+    try:
+        return subprocess.run(["powershell", "-NoProfile", "-Command", "$p = @(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\"); '{0} python, {1} sin CommandLine' -f $p.Count, @($p | Where-Object { -not $_.CommandLine }).Count"], capture_output=True, text=True, timeout=90).stdout.strip()
+    except Exception as e:
+        return "diag fallo " + type(e).__name__
 
 fallos = []
 if not supervisor_vivo():
@@ -80,8 +92,11 @@ ult = [x for x in ult if x.strip()][-1]
 if "http 200" not in ult and time.time() - os.path.getmtime("pagina.html") > 2400:
     fallos.append("fetch sin exito")
     arregla.perfiles()
+hora = time.strftime("%Y-%m-%d %H:%M:%S")
 if fallos:
     avisa("VIGIA: " + "; ".join(fallos))
-    print("; ".join(fallos))
+    print(hora, "; ".join(fallos), flush=True)
 else:
-    print("ok")
+    print(hora, "ok", flush=True)
+if any("bot" in f for f in fallos):
+    print(hora, "  conteo:", " | ".join(diag), "|", diag_python(), flush=True)
