@@ -1,4 +1,4 @@
-﻿import subprocess, urllib.parse
+﻿import hmac, subprocess, urllib.parse
 from http.server import BaseHTTPRequestHandler as B, ThreadingHTTPServer as S
 
 TOK = open("puente.tok").read().strip()
@@ -7,7 +7,9 @@ RAIZ = r"C:\pingpong"
 class H(B):
     def do_GET(s):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(s.path).query)
-        if q.get("tok", [""])[0] != TOK:
+        # El token va en la cabecera X-Token, no en la URL (?tok=), para que no
+        # quede guardado en historiales ni registros. ?tok= ya no se acepta.
+        if not hmac.compare_digest(s.headers.get("X-Token", "").encode(), TOK.encode()):
             s.send_response(403); s.end_headers(); s.wfile.write(b"token"); return
         if urllib.parse.urlparse(s.path).path == "/ping":
             s.send_response(200); s.end_headers(); s.wfile.write(b"ok"); return
