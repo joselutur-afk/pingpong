@@ -1,7 +1,7 @@
 ﻿import json, re, sys, unicodedata, contextlib
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from db import conn
+from db import conn, init
 
 RUTA = sys.argv[1] if len(sys.argv) > 1 else "pagina.html"
 
@@ -83,10 +83,9 @@ def main():
     lo = (ahora - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
     hi = (ahora + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
     n = pares = 0
+    print("3 comprobando esquema (db.init)", flush=True)
+    init()  # crea stake_ids si la base es nueva; ids.py corre solo desde ids.cmd
     with contextlib.closing(conn()) as c:
-        print("3 creando tabla stake_ids", flush=True)
-        c.execute("CREATE TABLE IF NOT EXISTS stake_ids(match_id INTEGER PRIMARY KEY, sr_id TEXT, visto TEXT, url TEXT)")
-        c.commit()
         print("4 buscando partidos entre", lo, "y", hi, flush=True)
         filas = c.execute("SELECT id, p1_id, p2_id, start_date FROM matches WHERE start_date BETWEEN ? AND ?", (lo, hi)).fetchall()
         print("   partidos en ventana:", len(filas), flush=True)

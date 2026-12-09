@@ -129,8 +129,6 @@ async def scan():
         if not cand:
             return
         import vivo2
-        c.execute("""CREATE TABLE IF NOT EXISTS stake_ids(
-            match_id INTEGER PRIMARY KEY, sr_id TEXT, visto TEXT, url TEXT)""")
         _carga_ids(c, ahora=now)
         if _espacia():
             _refresca_ids(c, now)
@@ -234,17 +232,7 @@ async def loop():
 
 
 def _carga_ids(c, ahora):
-    c.execute("""CREATE TABLE IF NOT EXISTS stake_ids(
-        match_id INTEGER PRIMARY KEY, sr_id TEXT, visto TEXT)""")
-    c.execute("""CREATE TABLE IF NOT EXISTS candidatos(match_id INT, side INT, p_model REAL, mp REAL, mp0 REAL, paso INT, ts TEXT, PRIMARY KEY(match_id, side))""")
-    try:
-        c.execute("ALTER TABLE candidatos ADD COLUMN mp0 REAL")
-    except Exception:
-        pass
-    try:
-        c.execute("ALTER TABLE stake_ids ADD COLUMN url TEXT")
-    except Exception:
-        pass
+    # Las tablas stake_ids y candidatos las crea db.init(), que bot.py llama al arrancar.
     c.execute("DELETE FROM stake_ids WHERE visto < ?",
               ((ahora - timedelta(hours=6)).isoformat(),))
     c.commit()
