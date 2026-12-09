@@ -22,3 +22,5 @@ nulpowershell
 *.db-journal
 cloudflared.exe
 tunnel.url
+pagina.html
+pagina2.html
