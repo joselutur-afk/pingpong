@@ -45,6 +45,7 @@ def fmt(sig):
         u = c.execute("SELECT url FROM stake_ids WHERE match_id=?", (sig["match_id"],)).fetchone()
         enlace = (u["url"] if u and u["url"] else "https://stake.com/es/sports/table-tennis/czech-republic/czech-liga-pro")
     pick = n1 if sig["side"] == 0 else n2
+    pick_id = m["p1_id"] if sig["side"] == 0 else m["p2_id"]
     start = datetime.fromisoformat(m["start_date"].replace("Z", "+00:00"))
     mins = int((start - datetime.now(timezone.utc)).total_seconds() // 60)
     try:
@@ -68,7 +69,7 @@ def fmt(sig):
           (f"Empieza {local.strftime('%d/%m %H:%M')} hora española (en {mins} min)" if mins >= 0
            else f"Empezó {local.strftime('%d/%m %H:%M')} hora española (hace {-mins} min)"),
           f'<a href="{enlace}">Stake</a> - '
-          f'<a href="https://tt.league-pro.com/en/players/{m["p1_id"]}">ficha {html.escape(pick)}</a>']
+          f'<a href="https://tt.league-pro.com/en/players/{pick_id}">ficha {html.escape(pick)}</a>']
     return "\n".join(L)
 
 async def dispatcher(cl):
