@@ -1,0 +1,23 @@
+# Dependencias del venv (pip freeze). Python 3.14.
+# Instalar: venv\Scripts\python.exe -m pip install -r requirements.txt
+anyio==4.16.0
+certifi==2026.11.20
+cffi==2.1.1
+cloudpickle==3.1.3
+curl_cffi==0.17.0
+greenlet==3.5.6
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.20
+joblib==1.6.0
+narwhals==2.30.0
+numpy==2.5.5
+playwright==1.65.2
+pycparser==3.12
+python-dotenv==1.2.4
+scikit-learn==1.9.1
+scipy==1.18.1
+threadpoolctl==3.8.0
+typing_extensions==4.16.0
+tzdata==2026.6
