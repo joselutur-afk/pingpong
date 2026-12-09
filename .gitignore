@@ -20,3 +20,4 @@ nulpowershell
 *.db-shm
 *.db-wal
 *.db-journal
+cloudflared.exe
