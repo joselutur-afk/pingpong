@@ -1,4 +1,4 @@
-import asyncio, os
+import asyncio, json, os, time
 from datetime import datetime, timedelta, timezone
 from db import conn
 from model import predict
@@ -21,6 +21,11 @@ MAX_MP = float(os.getenv("MAX_MP", "0.93"))
 FAIR_MIN = float(os.getenv("FAIR_MIN", "1.25"))
 SCAN_MIN = float(os.getenv("SCAN_MIN", "30"))
 TOPE = int(os.getenv("TOPE", "6"))
+# Precio de salida: Stake abre cada partido 2-4 min antes del inicio (desde el 05/12).
+PRE_POLL_SEG = float(os.getenv("PRE_POLL_SEG", "60"))       # cada cuanto se mira la CDN
+PRE_VENTANA_MIN = float(os.getenv("PRE_VENTANA_MIN", "6"))  # partidos que empiezan en los proximos N min
+PRE_FALTAN_MIN = float(os.getenv("PRE_FALTAN_MIN", "1"))    # sin senal prepartido a menos de N min del inicio
+FIX_ARCHIVO = "oddspapi_hoy.json"
 DIV_EXCL = set(x.strip() for x in os.getenv("DIV_EXCL", "A12,A18").split(",") if x.strip())
 
 def _div(m):
@@ -94,51 +99,52 @@ async def scan():
         for p, m, side in cand:
             if n_ok >= TOPE:
                 break
-            faltan = (datetime.fromisoformat(m["start_date"].replace("Z", "+00:00")) - now).total_seconds() / 60
-            if faltan < 1:
-                continue
-            fila = c.execute("SELECT sr_id FROM stake_ids WHERE match_id=?", (m["id"],)).fetchone()
-            mp = None
-            if fila:
-                est = vivo2.estado_cache(fila["sr_id"])
-                if est == "caducado":
-                    pass
-                if isinstance(est, dict) and est["disponible"]:
-                    mp = est["p1"] if side == 0 else est["p2"]
-            if mp is None:
-                prev = c.execute("SELECT mp FROM candidatos WHERE match_id=? AND side=?", (m["id"], side)).fetchone()
-                if prev and prev["mp"]:
-                    mp = prev["mp"]
-            c.execute("""INSERT INTO candidatos(match_id, side, p_model, mp0, mp, paso, ts)
-                         VALUES(?,?,?,?,?,?,?)
-                         ON CONFLICT(match_id, side) DO UPDATE SET
-                           mp=COALESCE(excluded.mp, mp), paso=COALESCE(excluded.paso, paso), ts=excluded.ts""",
-                      (m["id"], side, p, mp, mp,
-                       (None if mp is None else (1 if p / mp <= R_MAX else 0)), now.isoformat()))
-            if mp is None:
-                continue
-            if mp > MAX_MP:
-                continue
-            r = p / mp
-            if r > R_MAX:
-                continue
-            precio = 1 / mp
-            if precio > PRE_MAX_ODDS:
-                continue
-            e = p * precio - 1
-            if e < EDGE_MIN or e > EDGE_MAX:
-                continue
-            dup = c.execute("""SELECT 1 FROM signals WHERE match_id=? AND side=?
-                               AND created_at > ? AND tipo=0""",
-                            (m["id"], side, (now - timedelta(minutes=60)).isoformat())).fetchone()
-            if dup:
-                continue
-            c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado)
-                         VALUES(?,?,?,?,?,?,?)""",
-                      (m["id"], side, p, precio, e, now.isoformat(),
-                       precio))
-            n_ok += 1
+            if _evalua_pre(c, vivo2, m["id"], side, p, m["start_date"], now):
+                n_ok += 1
         c.commit()
+
+def _evalua_pre(c, vivo2, match_id, side, p, inicio, now):
+    """Precio prepartido de un candidato: lo guarda en candidatos y, si pasa los filtros,
+    crea la senal (tipo 0). Devuelve True si ha creado senal. Lo usan scan() y precio_inicio()."""
+    faltan = (vivo2.ts(inicio) - now).total_seconds() / 60
+    if faltan < PRE_FALTAN_MIN:
+        return False
+    fila = c.execute("SELECT sr_id FROM stake_ids WHERE match_id=?", (match_id,)).fetchone()
+    mp = None
+    if fila:
+        est = vivo2.estado_cache(fila["sr_id"])
+        if isinstance(est, dict) and est["disponible"]:
+            mp = est["p1"] if side == 0 else est["p2"]
+    if mp is None:
+        prev = c.execute("SELECT mp FROM candidatos WHERE match_id=? AND side=?", (match_id, side)).fetchone()
+        if prev and prev["mp"]:
+            mp = prev["mp"]
+    c.execute("""INSERT INTO candidatos(match_id, side, p_model, mp0, mp, paso, ts)
+                 VALUES(?,?,?,?,?,?,?)
+                 ON CONFLICT(match_id, side) DO UPDATE SET
+                   mp0=COALESCE(mp0, excluded.mp0),
+                   mp=COALESCE(excluded.mp, mp), paso=COALESCE(excluded.paso, paso), ts=excluded.ts""",
+              (match_id, side, p, mp, mp,
+               (None if mp is None else (1 if p / mp <= R_MAX else 0)), now.isoformat()))
+    if mp is None or mp > MAX_MP:
+        return False
+    if p / mp > R_MAX:
+        return False
+    precio = 1 / mp
+    if precio > PRE_MAX_ODDS:
+        return False
+    e = p * precio - 1
+    if e < EDGE_MIN or e > EDGE_MAX:
+        return False
+    dup = c.execute("""SELECT 1 FROM signals WHERE match_id=? AND side=?
+                       AND created_at > ? AND tipo=0""",
+                    (match_id, side, (now - timedelta(minutes=60)).isoformat())).fetchone()
+    if dup:
+        return False
+    c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado)
+                 VALUES(?,?,?,?,?,?,?)""",
+              (match_id, side, p, precio, e, now.isoformat(), precio))
+    return True
 
 async def loop():
     while True:
@@ -148,6 +154,85 @@ async def loop():
             print("scan", e)
         await asyncio.sleep(SCAN_MIN * 60)
 
+
+def _fixtures_oddspapi():
+    """Partidos de Czech Liga Pro de hoy y manana segun oddspapi /v4/fixtures, con su sr:match.
+    Una llamada por dia UTC, guardada en FIX_ARCHIVO; si falla, reintenta como pronto a los 30 min."""
+    import httpx, vivo2
+    hoy = datetime.now(timezone.utc).date().isoformat()
+    try:
+        d = json.load(open(FIX_ARCHIVO, encoding="utf-8"))
+        if d.get("dia") == hoy and (d.get("fixtures") or time.time() - d.get("intento", 0) < 1800):
+            return d.get("fixtures") or []
+    except Exception:
+        pass
+    clave = os.getenv("ODDSPAPI_KEY") or ""
+    fx, nota = [], ""
+    try:
+        manana = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+        r = httpx.get("https://api.oddspapi.io/v4/fixtures", timeout=40, params={
+            "tournamentId": "36349", "from": hoy, "to": manana, "apiKey": clave})
+        nota = "http %d" % r.status_code
+        datos = r.json() if r.status_code == 200 else []
+        for f in datos if isinstance(datos, list) else []:
+            if f.get("fixtureId") and f.get("startTime") and f.get("participant1Name") and f.get("participant2Name"):
+                fx.append({"sr": vivo2.sr_id(f["fixtureId"]), "t": f["startTime"],
+                           "n1": f["participant1Name"], "n2": f["participant2Name"]})
+    except Exception as e:
+        nota = type(e).__name__  # nunca str(e): podria llevar la URL con la clave
+    json.dump({"dia": hoy, "intento": time.time(), "fixtures": fx}, open(FIX_ARCHIVO, "w", encoding="utf-8"))
+    print("oddspapi fixtures:", nota, len(fx), "partidos", flush=True)
+    return fx
+
+def _sr_previsto(fx, n1, n2, inicio):
+    """sr:match del partido segun oddspapi: mismos apellidos y hora a menos de 15 min; si hay duda, nada."""
+    import vivo2
+    clave = frozenset([vivo2.norm(n1.split()[0]), vivo2.norm(n2.split()[0])])
+    t = vivo2.ts(inicio)
+    hay = [f["sr"] for f in fx
+           if frozenset([vivo2.norm(f["n1"].split(",")[0]), vivo2.norm(f["n2"].split(",")[0])]) == clave
+           and abs((vivo2.ts(f["t"]) - t).total_seconds()) <= 900]
+    return hay[0] if len(hay) == 1 else None
+
+async def precio_inicio():
+    """Cada PRE_POLL_SEG s: candidatos que empiezan en los proximos PRE_VENTANA_MIN min.
+    Si aun no tienen id de Stake, prueba el sr:match de oddspapi en la CDN; en cuanto hay precio,
+    guarda el id en stake_ids (Stake ya ha abierto el partido) y evalua la senal prepartido."""
+    import vivo2
+    while True:
+        try:
+            now = datetime.now(timezone.utc)
+            with conn() as c:
+                filas = c.execute("""SELECT k.match_id, k.side, k.p_model, m.start_date, m.tournament_name,
+                                            a.name n1, b.name n2
+                                     FROM candidatos k JOIN matches m ON m.id = k.match_id
+                                     JOIN players a ON a.id = m.p1_id JOIN players b ON b.id = m.p2_id
+                                     WHERE m.start_date BETWEEN ? AND ?""",
+                                  (now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                   (now + timedelta(minutes=PRE_VENTANA_MIN)).strftime("%Y-%m-%dT%H:%M:%SZ"))).fetchall()
+                fx = await asyncio.to_thread(_fixtures_oddspapi) if filas else []
+                for r in filas:
+                    if _div(r) in DIV_EXCL:
+                        continue
+                    if not c.execute("SELECT 1 FROM stake_ids WHERE match_id=?", (r["match_id"],)).fetchone():
+                        sr = _sr_previsto(fx, r["n1"], r["n2"], r["start_date"])
+                        if not sr:
+                            continue
+                        est = await asyncio.to_thread(vivo2.estado_cache, sr)
+                        if not isinstance(est, dict):
+                            continue
+                        c.execute("""INSERT INTO stake_ids(match_id, sr_id, visto, url) VALUES(?,?,?,NULL)
+                                     ON CONFLICT(match_id) DO NOTHING""", (r["match_id"], sr, now.isoformat()))
+                        faltan = (vivo2.ts(r["start_date"]) - now).total_seconds() / 60
+                        print("precio en CDN", r["match_id"], "sr", sr, "a", round(faltan, 1), "min del inicio,",
+                              "disponible" if est["disponible"] else "no disponible", flush=True)
+                    await asyncio.to_thread(vivo2.estado_cache, c.execute(
+                        "SELECT sr_id FROM stake_ids WHERE match_id=?", (r["match_id"],)).fetchone()["sr_id"])
+                    _evalua_pre(c, vivo2, r["match_id"], r["side"], r["p_model"], r["start_date"], now)
+                c.commit()
+        except Exception as e:
+            print("precio_inicio", type(e).__name__, e, flush=True)
+        await asyncio.sleep(PRE_POLL_SEG)
 
 def _carga_ids(c, ahora):
     # Las tablas stake_ids y candidatos las crea db.init(), que bot.py llama al arrancar.

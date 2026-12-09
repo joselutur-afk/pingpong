@@ -106,9 +106,9 @@ async def poll(cl):
 
 async def main():
     init()
-    from signals import loop as scan_loop
+    from signals import loop as scan_loop, precio_inicio
     async with httpx.AsyncClient(timeout=60) as cl:
-        await asyncio.gather(scan_loop(), dispatcher(cl), poll(cl))
+        await asyncio.gather(scan_loop(), precio_inicio(), dispatcher(cl), poll(cl))
 
 if __name__ == "__main__":
     asyncio.run(main())
