@@ -1,5 +1,6 @@
 import os, re, sys, time, urllib.parse
 from playwright.sync_api import sync_playwright
+from stoken import leer_token
 
 URL = "https://stake.com/es/sports/table-tennis"
 PERFIL = os.path.abspath("edgeprofile")
@@ -18,8 +19,7 @@ def on_req(req):
 
 def token_vigente():
     try:
-        t = open("stake.tok").read().strip()
-        exp = int(re.search(r"exp=(\d+)", t).group(1))
+        exp = int(re.search(r"(?:^|~)exp=(\d+)", leer_token()).group(1))
         return exp - time.time() > 6 * 3600
     except Exception:
         return False

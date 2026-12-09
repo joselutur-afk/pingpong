@@ -1,7 +1,8 @@
-import os, time, ctypes, arregla
+import os, re, time, ctypes, arregla
 from datetime import datetime, timedelta, timezone
 import httpx
 from db import conn
+from stoken import leer_token
 
 def env(k):
     for line in open(".env", encoding="utf-8"):
@@ -48,7 +49,10 @@ def bot_log_edad():
     except Exception:
         return None
 
+IDS_AVISO_CADA = 3600  # segundos entre avisos de "sin ids prepartido"
+
 fallos = []
+silenciados = []  # fallos que van al log pero no a Telegram en esta ejecucion
 if not supervisor_vivo():
     fallos.append("supervisor caido (reinicia.py), guardia lo relanzara")
 edad = bot_log_edad()
@@ -57,8 +61,7 @@ if edad is None:
 elif edad > BOT_LOG_MAX:
     fallos.append("bot.log sin escribir hace " + str(int(edad // 60)) + " min")
 try:
-    t = open("stake.tok").read().strip()
-    exp = int(t.split("~")[0].split("=")[1])
+    exp = int(re.search(r"(?:^|~)exp=(\d+)", leer_token()).group(1))
     h = (exp - time.time()) / 3600
     if h < 3:
         fallos.append("token con " + str(round(h, 1)) + " h")
@@ -87,7 +90,18 @@ try:
     con_id = c.execute("""SELECT COUNT(*) FROM stake_ids s JOIN matches m ON m.id = s.match_id
                           WHERE m.start_date BETWEEN ? AND ?""", rango).fetchone()[0]
     if prox >= 3 and con_id == 0:
-        fallos.append("sin ids prepartido (%d partidos en la proxima hora)" % prox)
+        msg = "sin ids prepartido (%d partidos en la proxima hora)" % prox
+        # Fallo de fondo que dura horas: a Telegram como mucho 1 vez por hora;
+        # el resto de ejecuciones solo lo anotan en vigia.log.
+        try:
+            ultimo = float(open("vigia.ids").read())
+        except Exception:
+            ultimo = 0.0
+        if time.time() - ultimo >= IDS_AVISO_CADA:
+            fallos.append(msg)
+            open("vigia.ids", "w").write(str(time.time()))
+        else:
+            silenciados.append(msg)
 except Exception as e:
     fallos.append("no pude comprobar ids prepartido (" + type(e).__name__ + ")")
 ult = open("fetch.log", encoding="utf-8", errors="replace").read().splitlines()
@@ -99,5 +113,7 @@ hora = time.strftime("%Y-%m-%d %H:%M:%S")
 if fallos:
     avisa("VIGIA: " + "; ".join(fallos))
     print(hora, "; ".join(fallos), flush=True)
-else:
+elif not silenciados:
     print(hora, "ok", flush=True)
+if silenciados:
+    print(hora, "  (sin aviso, ya avisado en la ultima hora):", "; ".join(silenciados), flush=True)

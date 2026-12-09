@@ -24,3 +24,5 @@ cloudflared.exe
 tunnel.url
 pagina.html
 pagina2.html
+vigia.ids
+fixtures_api.json

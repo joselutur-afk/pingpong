@@ -1,6 +1,7 @@
 import httpx, re, unicodedata
 from datetime import datetime
 from dotenv import load_dotenv
+from stoken import leer_token
 load_dotenv(".env")
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -18,7 +19,7 @@ def ts(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 def token():
-    return open("stake.tok").read().strip()
+    return leer_token()
 
 def sr_id(fixture_id):
     s = fixture_id[2:] if fixture_id.startswith("id") else fixture_id
