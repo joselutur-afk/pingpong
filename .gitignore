@@ -21,3 +21,4 @@ nulpowershell
 *.db-wal
 *.db-journal
 cloudflared.exe
+tunnel.url
