@@ -12,6 +12,10 @@ def log(*a):
     # Cada linea de fetch.log con fecha y hora: permite ver cuando se renueva el token
     print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
 
+def motivo(e):
+    # Primera linea del mensaje de Playwright (sin el "Call log"); solo URLs de paginas, nunca el token
+    return "| " + (str(e).strip().splitlines() or [""])[0][:150]
+
 def caduca(t):
     m = re.search(r"(?:^|~)exp=(\d+)", t)
     return time.strftime("%d/%m %H:%M", time.localtime(int(m.group(1)))) if m else "?"
@@ -84,7 +88,7 @@ def captura_token(pg, html):
             pg.goto(u, wait_until="domcontentloaded", timeout=60000)
             pg.wait_for_timeout(15000)
         except Exception as e:
-            log("fallo captura", i, type(e).__name__)
+            log("fallo captura", i, type(e).__name__, motivo(e))
         if tok.get("t"):
             return
         time.sleep(4)
@@ -109,7 +113,7 @@ def main():
                 log("http", st, "bytes", len(html.encode("utf-8")), "sr:match", html.count("sr:match"), "intento", i)
                 break
             except Exception as e:
-                log("fallo intento", i, type(e).__name__)
+                log("fallo intento", i, type(e).__name__, motivo(e))
                 if i < INTENTOS:
                     time.sleep(5)
                 else:
