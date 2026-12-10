@@ -4,6 +4,7 @@ from db import conn
 
 # Uso: python informe.py            -> imprime y envia a Telegram
 #      python informe.py --prueba   -> solo imprime (para revisar sin enviar)
+# El bot importa genera() para el informe de 24 h bajo demanda (boton "Informe 24h" y /informe).
 
 def env(k, defecto=None):
     if os.environ.get(k):  # el entorno manda sobre .env (util para pruebas)
@@ -31,14 +32,13 @@ STAKE = float(env("INFORME_STAKE", "100"))
 DESDE = datetime.fromisoformat(env("INFORME_DESDE", "2000-01-01T00:00+00:00"))
 if DESDE.tzinfo is None:
     DESDE = DESDE.astimezone()  # sin zona: hora local del PC
-DESDE_UTC = DESDE.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+MAX_TG = 4000  # Telegram corta en 4096 caracteres
 
-c = conn()
-ahora = datetime.now(timezone.utc)
 loc = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone()
 utc = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+h = lambda d: d.astimezone().strftime("%d/%m %H:%M")
 
-def filas(desde_utc):
+def filas(c, desde_utc):
     # Una fila por partido, lado y tipo (0 prepartido, 1 en vivo): la primera senal de cada uno.
     # Precio = price_mercado, la cuota real de Stake (en vivo, price es la cuota justa del modelo).
     return c.execute("""SELECT s.tipo, s.side, s.price_mercado pm, s.price, s.edge, s.created_at,
@@ -81,39 +81,68 @@ def corto(nombre):
     # "Bilek Z" -> "Bilek Z"; recorta apellidos largos para que la linea quepa en el movil
     return nombre[:14]
 
-inicio24 = max(DESDE, ahora - timedelta(hours=24))
-f24, fall = filas(utc(inicio24)), filas(DESDE_UTC)
+def detalle(f):
+    det = []
+    for r in f:
+        pick = corto(r["n1"] if r["side"] == 0 else r["n2"])
+        tipo = "PRE " if r["tipo"] == 0 else "VIVO"
+        hora = loc(r["start_date"]).strftime("%H:%M")
+        if r["s1"] is None:
+            det.append(f"{hora} {tipo} .. {pick:<14} {'':>3} {'pend.':>5}  @{cuota(r):.2f}")
+            continue
+        eur = STAKE * (cuota(r) - 1) if gano(r) else -STAKE
+        det.append(f"{hora} {tipo} {'OK' if gano(r) else 'X '} {pick:<14} {r['s1']}-{r['s2']} {eur:>+5.0f}  @{cuota(r):.2f}")
+    return det
 
-det = []
-for r in f24:
-    pick = corto(r["n1"] if r["side"] == 0 else r["n2"])
-    tipo = "PRE " if r["tipo"] == 0 else "VIVO"
-    hora = loc(r["start_date"]).strftime("%H:%M")
-    if r["s1"] is None:
-        det.append(f"{hora} {tipo} .. {pick:<14} {'':>3} {'pend.':>5}  @{cuota(r):.2f}")
-        continue
-    eur = STAKE * (cuota(r) - 1) if gano(r) else -STAKE
-    det.append(f"{hora} {tipo} {'OK' if gano(r) else 'X '} {pick:<14} {r['s1']}-{r['s2']} {eur:>+5.0f}  @{cuota(r):.2f}")
-
-h = lambda d: d.astimezone().strftime("%d/%m %H:%M")
-txt = (f"<b>INFORME {ahora.astimezone().strftime('%d/%m %H:%M')}</b>\n"
-       f"Stake {STAKE:.0f} EUR  ·  contando desde {h(DESDE)}\n\n"
-       f"<b>Ultimas 24 h</b> (desde {h(inicio24)})\n<pre>{tabla(f24)}</pre>\n"
-       f"<b>Acumulado</b> (desde {h(DESDE)})\n<pre>{tabla(fall)}</pre>")
-if det:
-    txt += "\n<b>Detalle 24 h</b>\n<pre>" + "\n".join(det) + "</pre>"
-print(txt)
-
-if "--prueba" in sys.argv:
-    print("\n(prueba: no se envia)")
-    raise SystemExit
-tok, chat = cred()
-if tok and chat:
+def genera(movil=False, ahora=None):
+    """Texto HTML del informe.
+    movil=False: informe diario (ultimas 24 h acotadas por INFORME_DESDE + acumulado).
+    movil=True:  bajo demanda, ventana movil de 24 h desde ahora, sin INFORME_DESDE ni acumulado."""
+    ahora = ahora or datetime.now(timezone.utc)
+    c = conn()
     try:
-        httpx.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                   json={"chat_id": chat, "text": txt, "parse_mode": "HTML"}, timeout=30)
-        print("\nenviado")
-    except Exception as e:
-        print("\nfallo envio:", type(e).__name__)
-else:
-    print("\nsin credenciales, solo consola")
+        if movil:
+            inicio24 = ahora - timedelta(hours=24)
+            f24 = filas(c, utc(inicio24))
+            cab = (f"<b>INFORME 24 H {h(ahora)}</b>\n"
+                   f"Stake {STAKE:.0f} EUR  ·  bajo demanda, desde {h(inicio24)}\n\n"
+                   f"<pre>{tabla(f24)}</pre>")
+        else:
+            inicio24 = max(DESDE, ahora - timedelta(hours=24))
+            f24, fall = filas(c, utc(inicio24)), filas(c, utc(DESDE))
+            cab = (f"<b>INFORME {h(ahora)}</b>\n"
+                   f"Stake {STAKE:.0f} EUR  ·  contando desde {h(DESDE)}\n\n"
+                   f"<b>Ultimas 24 h</b> (desde {h(inicio24)})\n<pre>{tabla(f24)}</pre>\n"
+                   f"<b>Acumulado</b> (desde {h(DESDE)})\n<pre>{tabla(fall)}</pre>")
+    finally:
+        c.close()
+    det = detalle(f24)
+    if movil and not det:
+        return cab + "\nSin señales en las últimas 24 h."
+    omit = 0
+    while det:
+        txt = cab + "\n<b>Detalle 24 h</b>\n<pre>" + "\n".join(det) + "</pre>"
+        if omit:
+            txt += f"\n({omit} lineas mas antiguas omitidas)"
+        if len(txt) <= MAX_TG:
+            return txt
+        det.pop(0); omit += 1  # si no cabe en un mensaje, quita las mas antiguas
+    return cab
+
+if __name__ == "__main__":
+    txt = genera()
+    print(txt)
+
+    if "--prueba" in sys.argv:
+        print("\n(prueba: no se envia)")
+        raise SystemExit
+    tok, chat = cred()
+    if tok and chat:
+        try:
+            httpx.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                       json={"chat_id": chat, "text": txt, "parse_mode": "HTML"}, timeout=30)
+            print("\nenviado")
+        except Exception as e:
+            print("\nfallo envio:", type(e).__name__)
+    else:
+        print("\nsin credenciales, solo consola")

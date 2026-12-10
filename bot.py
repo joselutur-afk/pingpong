@@ -7,6 +7,8 @@ load_dotenv()
 TOK = os.getenv("TELEGRAM_TOKEN")
 CHAT = os.getenv("TELEGRAM_CHAT_ID")
 API = f"https://api.telegram.org/bot{TOK}"
+BOTON = "\U0001F4CA Informe 24h"
+TECLADO = {"keyboard": [[{"text": BOTON}]], "resize_keyboard": True, "is_persistent": True}
 
 async def call(cl, method, **kw):
     r = await cl.post(f"{API}/{method}", json=kw, timeout=60)
@@ -15,9 +17,9 @@ async def call(cl, method, **kw):
         print("TG", method, d, flush=True)
     return d
 
-async def send(cl, text):
+async def send(cl, text, **kw):
     return await call(cl, "sendMessage", chat_id=CHAT, text=text,
-                      parse_mode="HTML", disable_web_page_preview=True)
+                      parse_mode="HTML", disable_web_page_preview=True, **kw)
 
 def form_str(c, pid):
     rows = c.execute("""SELECT p1_id,score1,score2 FROM matches
@@ -86,6 +88,35 @@ async def dispatcher(cl):
             print("disp", e)
         await asyncio.sleep(20)
 
+async def informe_24h(cl):
+    # Informe bajo demanda: ventana movil de 24 h desde ahora (no usa INFORME_DESDE).
+    # Mismo formato que el diario (informe.py); el informe programado de las 20:00 no cambia.
+    try:
+        from informe import genera
+        txt = await asyncio.to_thread(genera, True)
+    except Exception as e:
+        print("informe 24h: error", type(e).__name__, e, flush=True)
+        await send(cl, "No se pudo generar el informe.", reply_markup=TECLADO)
+        return
+    d = await send(cl, txt, reply_markup=TECLADO)
+    print("informe 24h:", "enviado" if d.get("ok") else "fallo al enviar", flush=True)
+
+async def atiende(cl, msg):
+    # Solo se responde al chat de TELEGRAM_CHAT_ID; el resto se ignora.
+    if not CHAT or str((msg.get("chat") or {}).get("id")) != str(CHAT):
+        print("poll: mensaje de otro chat ignorado", flush=True)
+        return
+    txt = (msg.get("text") or "").strip()
+    cmd = txt.split()[0].split("@")[0] if txt.startswith("/") else ""
+    if cmd == "/start":
+        await send(cl, "Bot activo.", reply_markup=TECLADO)
+    elif cmd == "/stats":
+        with conn() as c:
+            n = c.execute("SELECT COUNT(*) n FROM signals").fetchone()["n"]
+        await send(cl, f"Señales emitidas: {n}", reply_markup=TECLADO)
+    elif cmd == "/informe" or txt == BOTON:
+        await informe_24h(cl)
+
 async def poll(cl):
     off = 0
     while True:
@@ -93,13 +124,8 @@ async def poll(cl):
             r = await call(cl, "getUpdates", offset=off, timeout=25)
             for u in r.get("result", []):
                 off = u["update_id"] + 1
-                txt = (u.get("message") or {}).get("text", "")
-                if txt == "/start":
-                    await send(cl, "Bot activo.")
-                elif txt == "/stats":
-                    with conn() as c:
-                        n = c.execute("SELECT COUNT(*) n FROM signals").fetchone()["n"]
-                    await send(cl, f"Señales emitidas: {n}")
+                if u.get("message"):
+                    await atiende(cl, u["message"])
         except Exception as e:
             print("poll", e)
             await asyncio.sleep(3)
