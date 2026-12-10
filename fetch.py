@@ -8,6 +8,14 @@ SALIDA = sys.argv[1] if len(sys.argv) > 1 else "pagina.html"
 INTENTOS = 3
 tok = {}
 
+def log(*a):
+    # Cada linea de fetch.log con fecha y hora: permite ver cuando se renueva el token
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+def caduca(t):
+    m = re.search(r"(?:^|~)exp=(\d+)", t)
+    return time.strftime("%d/%m %H:%M", time.localtime(int(m.group(1)))) if m else "?"
+
 def on_req(req):
     u = req.url
     if "market-probability-history" in u and "T=" in u:
@@ -36,7 +44,7 @@ def intento(pg):
 def captura_token(pg, html):
     m = re.search(r'"url":"(https://stake\.com/es/sports/table-tennis/[^"]+)"', html)
     if not m:
-        print("sin url de partido", flush=True)
+        log("sin url de partido")
         return
     u = m.group(1)
     for i in range(1, 4):
@@ -44,7 +52,7 @@ def captura_token(pg, html):
             pg.goto(u, wait_until="domcontentloaded", timeout=60000)
             pg.wait_for_timeout(15000)
         except Exception as e:
-            print("fallo captura", i, type(e).__name__, flush=True)
+            log("fallo captura", i, type(e).__name__)
         if tok.get("t"):
             return
         time.sleep(4)
@@ -66,25 +74,25 @@ def main():
             try:
                 st, html = intento(pg)
                 open(SALIDA, "w", encoding="utf-8").write(html)
-                print("http", st, "bytes", len(html.encode("utf-8")), "sr:match", html.count("sr:match"), "intento", i, flush=True)
+                log("http", st, "bytes", len(html.encode("utf-8")), "sr:match", html.count("sr:match"), "intento", i)
                 break
             except Exception as e:
-                print("fallo intento", i, type(e).__name__, flush=True)
+                log("fallo intento", i, type(e).__name__)
                 if i < INTENTOS:
                     time.sleep(5)
                 else:
-                    print("sin pagina valida, se conserva la anterior", flush=True)
+                    log("sin pagina valida, se conserva la anterior")
         if not token_vigente():
-            print("token caducando, capturando", flush=True)
+            log("token caducando, capturando")
             captura_token(pg, html)
         t = tok.get("t", "")
         if len(t) >= 150:
             open("stake.tok", "w").write(t)
-            print("token renovado", len(t), flush=True)
+            log("token renovado", len(t), "caduca", caduca(t))
         elif not token_vigente():
-            print("sin token capturado", flush=True)
+            log("sin token capturado")
         else:
-            print("token vigente, sin captura", flush=True)
+            log("token vigente, sin captura")
         ctx.close()
 
 if __name__ == "__main__":
