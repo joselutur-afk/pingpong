@@ -16,6 +16,38 @@ def caduca(t):
     m = re.search(r"(?:^|~)exp=(\d+)", t)
     return time.strftime("%d/%m %H:%M", time.localtime(int(m.group(1)))) if m else "?"
 
+def guarda_token(t, ruta="stake.tok"):
+    """Guarda el token solo si su exp es posterior a ahora, y de forma atomica: se escribe
+    un temporal y se renombra encima, asi stake.tok nunca queda a medias."""
+    m = re.search(r"(?:^|~)exp=(\d+)", t)
+    if not m:
+        log("token descartado: sin campo exp")
+        return False
+    if int(m.group(1)) <= time.time():
+        log("token descartado: ya caducado, exp", caduca(t))
+        return False
+    tmp = os.path.splitext(ruta)[0] + ".nuevo.tok"  # *.tok esta en .gitignore
+    try:
+        with open(tmp, "w") as f:
+            f.write(t)
+            f.flush()
+            os.fsync(f.fileno())
+        for i in range(5):
+            try:
+                os.replace(tmp, ruta)  # en el mismo disco el cambio es de golpe
+                return True
+            except PermissionError:  # Windows: otro proceso leyendo stake.tok justo ahora
+                if i == 4:
+                    raise
+                time.sleep(0.2)
+    except Exception as e:
+        log("fallo al guardar el token, se conserva el anterior:", type(e).__name__)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return False
+
 def on_req(req):
     u = req.url
     if "market-probability-history" in u and "T=" in u:
@@ -86,8 +118,7 @@ def main():
             log("token caducando, capturando")
             captura_token(pg, html)
         t = tok.get("t", "")
-        if len(t) >= 150:
-            open("stake.tok", "w").write(t)
+        if len(t) >= 150 and guarda_token(t):
             log("token renovado", len(t), "caduca", caduca(t))
         elif not token_vigente():
             log("sin token capturado")
