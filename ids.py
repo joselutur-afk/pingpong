@@ -109,7 +109,7 @@ def main():
                 dt = abs((dt_fx - ts(m["start_date"])).total_seconds())
                 if (c1 and c2 and dt > 900) or (not (c1 and c2) and dt > 180):
                     continue
-                c.execute("INSERT INTO stake_ids(match_id, sr_id, visto, url) VALUES(?,?,?,?) ON CONFLICT(match_id) DO UPDATE SET sr_id=excluded.sr_id, visto=excluded.visto, url=excluded.url", (m["id"], srid, ahora.isoformat(), uurl))
+                c.execute("INSERT INTO stake_ids(match_id, sr_id, visto, url) VALUES(?,?,?,?) ON CONFLICT(match_id) DO UPDATE SET sr_id=excluded.sr_id, visto=excluded.visto, url=COALESCE(NULLIF(excluded.url, ''), stake_ids.url)", (m["id"], srid, ahora.isoformat(), uurl))
                 print("   emparejado", m["id"], s1, s2, "-> sr:match:" + srid, int(dt), "s", flush=True)
                 n += 1
                 break

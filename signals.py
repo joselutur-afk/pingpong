@@ -184,12 +184,25 @@ def _fixtures_oddspapi():
     print("oddspapi fixtures:", nota, len(fx), "partidos", flush=True)
     return fx
 
+LIGA_URL = "https://stake.com/es/sports/table-tennis/czech-republic/czech-liga-pro"
+
+def _url_stake(f):
+    """URL del partido en Stake a partir del fixture de oddspapi: {inicio en ms}-{apellido-nombre-apellido-nombre}.
+    Comprobado contra las URLs que lee ids.py de la pagina (13 de 13 iguales)."""
+    import re, unicodedata
+    import vivo2
+    def slug(n):
+        n = unicodedata.normalize("NFKD", n).encode("ascii", "ignore").decode().lower().replace(",", "")
+        return re.sub(r"[^a-z0-9]+", "-", n).strip("-")
+    ms = int(vivo2.ts(f["t"]).timestamp() * 1000)
+    return f"{LIGA_URL}/{ms}-{slug(f['n1'])}-{slug(f['n2'])}"
+
 def _sr_previsto(fx, n1, n2, inicio):
-    """sr:match del partido segun oddspapi: mismos apellidos y hora a menos de 15 min; si hay duda, nada."""
+    """Fixture de oddspapi del partido: mismos apellidos y hora a menos de 15 min; si hay duda, nada."""
     import vivo2
     clave = frozenset([vivo2.norm(n1.split()[0]), vivo2.norm(n2.split()[0])])
     t = vivo2.ts(inicio)
-    hay = [f["sr"] for f in fx
+    hay = [f for f in fx
            if frozenset([vivo2.norm(f["n1"].split(",")[0]), vivo2.norm(f["n2"].split(",")[0])]) == clave
            and abs((vivo2.ts(f["t"]) - t).total_seconds()) <= 900]
     return hay[0] if len(hay) == 1 else None
@@ -215,14 +228,16 @@ async def precio_inicio():
                     if _div(r) in DIV_EXCL:
                         continue
                     if not c.execute("SELECT 1 FROM stake_ids WHERE match_id=?", (r["match_id"],)).fetchone():
-                        sr = _sr_previsto(fx, r["n1"], r["n2"], r["start_date"])
-                        if not sr:
+                        f = _sr_previsto(fx, r["n1"], r["n2"], r["start_date"])
+                        if not f:
                             continue
+                        sr = f["sr"]
                         est = await asyncio.to_thread(vivo2.estado_cache, sr)
                         if not isinstance(est, dict):
                             continue
-                        c.execute("""INSERT INTO stake_ids(match_id, sr_id, visto, url) VALUES(?,?,?,NULL)
-                                     ON CONFLICT(match_id) DO NOTHING""", (r["match_id"], sr, now.isoformat()))
+                        # La URL se monta ya: ids.py solo la encuentra en la pagina con el partido empezado
+                        c.execute("""INSERT INTO stake_ids(match_id, sr_id, visto, url) VALUES(?,?,?,?)
+                                     ON CONFLICT(match_id) DO NOTHING""", (r["match_id"], sr, now.isoformat(), _url_stake(f)))
                         faltan = (vivo2.ts(r["start_date"]) - now).total_seconds() / 60
                         print("precio en CDN", r["match_id"], "sr", sr, "a", round(faltan, 1), "min del inicio,",
                               "disponible" if est["disponible"] else "no disponible", flush=True)
