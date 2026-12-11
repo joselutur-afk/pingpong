@@ -65,13 +65,15 @@ async def scan():
                 continue
             est = vivo2.estado_cache(r["sr_id"])
             if isinstance(est, dict) and est["disponible"]:
-                c.execute("UPDATE candidatos SET mp=? WHERE match_id=? AND side=0", (est["p1"], r["match_id"]))
-                c.execute("UPDATE candidatos SET mp=? WHERE match_id=? AND side=1", (1 - est["p1"], r["match_id"]))
+                # En vivo se guarda en mpv: mp es el ultimo precio prepartido (lo escribe _evalua_pre
+                # hasta 1 min antes del inicio) y es la referencia de la "mejora" de abajo.
+                c.execute("UPDATE candidatos SET mpv=? WHERE match_id=? AND side=0", (est["p1"], r["match_id"]))
+                c.execute("UPDATE candidatos SET mpv=? WHERE match_id=? AND side=1", (est["p2"], r["match_id"]))
                 m2 = c.execute("SELECT id FROM matches WHERE id=?", (r["match_id"],)).fetchone()
                 if m2:
                     for lado, pv, pm in (
-                        (0, est["p1"], c.execute("SELECT p_model FROM candidatos WHERE match_id=? AND side=0", (r["match_id"],)).fetchone()),
-                        (1, est["p2"], c.execute("SELECT p_model FROM candidatos WHERE match_id=? AND side=1", (r["match_id"],)).fetchone())):
+                        (0, est["p1"], c.execute("SELECT p_model, mp FROM candidatos WHERE match_id=? AND side=0", (r["match_id"],)).fetchone()),
+                        (1, est["p2"], c.execute("SELECT p_model, mp FROM candidatos WHERE match_id=? AND side=1", (r["match_id"],)).fetchone())):
                         if not pm:
                             continue
                         p = pm["p_model"]
@@ -82,7 +84,7 @@ async def scan():
                         pvivo = 1 / pv
                         if pvivo < LIVE_MIN_ODDS or pvivo > LIVE_MAX_ODDS:
                             continue
-                        mejora = ((r["mp"] or 0) / pv - 1) if r["mp"] else 9
+                        mejora = (pm["mp"] / pv - 1) if pm["mp"] else 9  # contra el precio prepartido de ese lado
                         if mejora < LIVE_MEJORA:
                             continue
                         arrancado = (now - datetime.fromisoformat(r["start_date"].replace("Z", "+00:00"))).total_seconds() / 60

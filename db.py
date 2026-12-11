@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS stake_ids(
   match_id INTEGER PRIMARY KEY, sr_id TEXT, visto TEXT, url TEXT);
 CREATE TABLE IF NOT EXISTS candidatos(
-  match_id INT, side INT, p_model REAL, mp REAL, paso INT, ts TEXT, mp0 REAL,
+  match_id INT, side INT, p_model REAL, mp REAL, paso INT, ts TEXT, mp0 REAL, mpv REAL,
   PRIMARY KEY(match_id, side));
 """
 
@@ -38,6 +38,7 @@ MIGRACIONES = [
     ("signals", "tipo", "INT DEFAULT 0"),
     ("stake_ids", "url", "TEXT"),
     ("candidatos", "mp0", "REAL"),
+    ("candidatos", "mpv", "REAL"),  # precio en vivo; mp queda como ultimo precio prepartido
 ]
 
 def conn():
