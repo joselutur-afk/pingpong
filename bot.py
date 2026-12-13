@@ -88,6 +88,49 @@ async def dispatcher(cl):
             print("disp", e)
         await asyncio.sleep(20)
 
+def texto_resultado(r, inf):
+    # Mismo calculo que el informe (informe.gano, informe.cuota, INFORME_STAKE)
+    ok = inf.gano(r)
+    q = inf.cuota(r)
+    eur = inf.STAKE * (q - 1) if ok else -inf.STAKE
+    pick, rival = (r["n1"], r["n2"]) if r["side"] == 0 else (r["n2"], r["n1"])
+    cab = "\u2705 <b>ACIERTO</b>" if ok else "\u274c <b>FALLO</b>"
+    tipo = "PRE" if r["tipo"] == 0 else "VIVO"
+    hora = inf.loc(r["start_date"]).strftime("%H:%M")
+    return (f"{cab} \u00b7 {tipo}\n"
+            f"{html.escape(pick)} (vs {html.escape(rival)}) \u00b7 {hora}\n"
+            f"{r['s1']}-{r['s2']} \u00b7 @{q:.2f} \u00b7 {eur:+.0f} EUR")
+
+async def resultados(cl):
+    # Aviso por senal en cuanto upd.py guarda el marcador del partido (la ingesta corre cada 10 min).
+    # Solo la primera senal de cada partido, lado y tipo, como cuenta el informe; las repetidas
+    # se marcan sin enviar. No toca el informe diario ni el de 24 h: solo lee y marca resultado_env.
+    import informe
+    while True:
+        try:
+            with conn() as c:
+                filas = c.execute("""SELECT s.id, s.tipo, s.side, s.price_mercado pm, s.price,
+                                           m.score1 s1, m.score2 s2, m.start_date, a.name n1, b.name n2,
+                                           (SELECT MIN(x.id) FROM signals x WHERE x.match_id = s.match_id
+                                              AND x.side = s.side AND x.tipo = s.tipo) primera
+                                    FROM signals s JOIN matches m ON m.id = s.match_id
+                                    JOIN players a ON a.id = m.p1_id JOIN players b ON b.id = m.p2_id
+                                    WHERE s.sent = 1 AND s.resultado_env IS NULL
+                                      AND m.score1 IS NOT NULL AND m.score2 IS NOT NULL
+                                    ORDER BY s.id LIMIT 20""").fetchall()
+            for r in filas:
+                if r["id"] == r["primera"]:
+                    d = await send(cl, texto_resultado(r, informe))
+                    if not d.get("ok"):
+                        continue  # se reintenta en la siguiente vuelta
+                    print("resultado avisado: senal", r["id"], flush=True)
+                    await asyncio.sleep(1.5)
+                with conn() as c:
+                    c.execute("UPDATE signals SET resultado_env=1 WHERE id=?", (r["id"],)); c.commit()
+        except Exception as e:
+            print("resultados", type(e).__name__, e, flush=True)
+        await asyncio.sleep(60)
+
 async def informe_24h(cl):
     # Informe bajo demanda: ventana movil de 24 h desde ahora (no usa INFORME_DESDE).
     # Mismo formato que el diario (informe.py); el informe programado de las 20:00 no cambia.
@@ -134,7 +177,7 @@ async def main():
     init()
     from signals import loop as scan_loop, precio_inicio
     async with httpx.AsyncClient(timeout=60) as cl:
-        await asyncio.gather(scan_loop(), precio_inicio(), dispatcher(cl), poll(cl))
+        await asyncio.gather(scan_loop(), precio_inicio(), dispatcher(cl), poll(cl), resultados(cl))
 
 if __name__ == "__main__":
     asyncio.run(main())

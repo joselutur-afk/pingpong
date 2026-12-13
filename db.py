@@ -39,6 +39,7 @@ MIGRACIONES = [
     ("stake_ids", "url", "TEXT"),
     ("candidatos", "mp0", "REAL"),
     ("candidatos", "mpv", "REAL"),  # precio en vivo; mp queda como ultimo precio prepartido
+    ("signals", "resultado_env", "INT"),  # 1 = ya se aviso del resultado por Telegram
 ]
 
 def conn():
@@ -54,5 +55,10 @@ def init():
         for tabla, col, tipo in MIGRACIONES:
             if col not in [r[1] for r in c.execute(f"PRAGMA table_info({tabla})")]:
                 c.execute(f"ALTER TABLE {tabla} ADD COLUMN {col} {tipo}")
+                if (tabla, col) == ("signals", "resultado_env"):
+                    # Al estrenar el aviso de resultados, las senales que ya tienen resultado se dan
+                    # por avisadas: si no, el bot enviaria cientos de mensajes de golpe.
+                    c.execute("""UPDATE signals SET resultado_env=1 WHERE match_id IN
+                                 (SELECT id FROM matches WHERE score1 IS NOT NULL AND score2 IS NOT NULL)""")
         c.commit()
 
