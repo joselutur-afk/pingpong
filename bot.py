@@ -67,7 +67,9 @@ def fmt(sig):
         L.append(f"H2H: {n} partidos, {w}-{n-w}")
     L += [f"Forma 5: {f1} / {f2}",
           f"Modelo <b>{sig['p_model']*100:.1f}%</b>",
-          f"<b>Solo si Stake paga {sig['price']*1.01:.2f} o mas</b>",
+          # cuota_est: cuota que se estima que paga Stake (1/mp con su margen, margen.py).
+          # Las senales anteriores a esa columna no la tienen: se queda price como antes.
+          f"<b>Solo si Stake paga {(sig['cuota_est'] or sig['price'])*1.01:.2f} o mas</b>",
           (f"Empieza {local.strftime('%d/%m %H:%M')} hora española (en {mins} min)" if mins >= 0
            else f"Empezó {local.strftime('%d/%m %H:%M')} hora española (hace {-mins} min)"),
           f'<a href="{enlace}">Stake</a> - '

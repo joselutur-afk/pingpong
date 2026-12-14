@@ -1,6 +1,7 @@
 import asyncio, json, os, time
 from datetime import datetime, timedelta, timezone
 from db import conn
+from margen import cuota_est
 from model import predict
 
 MIN_PROB = float(os.getenv("MIN_PROB", "0.52"))
@@ -90,13 +91,16 @@ async def scan():
                         arrancado = (now - datetime.fromisoformat(r["start_date"].replace("Z", "+00:00"))).total_seconds() / 60
                         if arrancado > LIVE_MIN:
                             continue
-                        e = p * pvivo - 1
+                        # El filtro va contra la cuota estimada de Stake (1/pv con su margen), no contra 1/pv.
+                        q = cuota_est(pv)
+                        e = p * q - 1
                         if e < EDGE_MIN_V or e > EDGE_MAX_V:
                             continue
                         if c.execute("SELECT 1 FROM signals WHERE match_id=? AND side=? AND tipo=1", (r["match_id"], lado)).fetchone():
                             continue
-                        c.execute("INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado,tipo) VALUES(?,?,?,?,?,?,?,1)",
-                                  (r["match_id"], lado, p, 1 / p, p * pvivo - 1, now.isoformat(), pvivo))
+                        c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado,tipo,cuota_est,edge_est)
+                                     VALUES(?,?,?,?,?,?,?,1,?,?)""",
+                                  (r["match_id"], lado, p, 1 / p, p * pvivo - 1, now.isoformat(), pvivo, q, e))
         n_ok = 0
         for p, m, side in cand:
             if n_ok >= TOPE:
@@ -135,7 +139,9 @@ def _evalua_pre(c, vivo2, match_id, side, p, inicio, now):
     precio = 1 / mp
     if precio > PRE_MAX_ODDS:
         return False
-    e = p * precio - 1
+    # 1/mp no lleva margen: el filtro va contra la cuota estimada de Stake (margen.py).
+    q = cuota_est(mp)
+    e = p * q - 1
     if e < EDGE_MIN or e > EDGE_MAX:
         return False
     dup = c.execute("""SELECT 1 FROM signals WHERE match_id=? AND side=?
@@ -143,9 +149,9 @@ def _evalua_pre(c, vivo2, match_id, side, p, inicio, now):
                     (match_id, side, (now - timedelta(minutes=60)).isoformat())).fetchone()
     if dup:
         return False
-    c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado)
-                 VALUES(?,?,?,?,?,?,?)""",
-              (match_id, side, p, precio, e, now.isoformat(), precio))
+    c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado,cuota_est,edge_est)
+                 VALUES(?,?,?,?,?,?,?,?,?)""",
+              (match_id, side, p, precio, p * precio - 1, now.isoformat(), precio, q, e))
     return True
 
 async def loop():

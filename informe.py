@@ -1,6 +1,7 @@
 import os, re, sys, httpx
 from datetime import datetime, timedelta, timezone
 from db import conn
+from margen import cuota_est
 
 # Uso: python informe.py            -> imprime y envia a Telegram
 #      python informe.py --prueba   -> solo imprime (para revisar sin enviar)
@@ -32,6 +33,7 @@ STAKE = float(env("INFORME_STAKE", "100"))
 DESDE = datetime.fromisoformat(env("INFORME_DESDE", "2000-01-01T00:00+00:00"))
 if DESDE.tzinfo is None:
     DESDE = DESDE.astimezone()  # sin zona: hora local del PC
+AVISO = "<i>Cuotas estimadas: 1/mp de la CDN corregida por el margen de Stake (~12 %), no la cuota real medida.</i>"
 MAX_TG = 4000  # Telegram corta en 4096 caracteres
 
 loc = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone()
@@ -40,8 +42,10 @@ h = lambda d: d.astimezone().strftime("%d/%m %H:%M")
 
 def filas(c, desde_utc):
     # Una fila por partido, lado y tipo (0 prepartido, 1 en vivo): la primera senal de cada uno.
-    # Precio = price_mercado, la cuota real de Stake (en vivo, price es la cuota justa del modelo).
-    return c.execute("""SELECT s.tipo, s.side, s.price_mercado pm, s.price, s.edge, s.created_at,
+    # price_mercado es 1/mp de la CDN, sin margen; el ROI usa cuota_est (ver cuota()).
+    # Si la columna aun no existe (bot sin reiniciar tras la migracion), se estima al vuelo.
+    ce = "s.cuota_est" if any(r[1] == "cuota_est" for r in c.execute("PRAGMA table_info(signals)")) else "NULL"
+    return c.execute(f"""SELECT s.tipo, s.side, s.price_mercado pm, s.price, s.edge, s.created_at, {ce} ce,
                                m.score1 s1, m.score2 s2, m.start_date, a.name n1, b.name n2
                         FROM signals s JOIN matches m ON m.id = s.match_id
                         JOIN players a ON a.id = m.p1_id JOIN players b ON b.id = m.p2_id
@@ -53,7 +57,11 @@ def gano(r):
     return (r["side"] == 0 and r["s1"] > r["s2"]) or (r["side"] == 1 and r["s2"] > r["s1"])
 
 def cuota(r):
-    return r["pm"] or r["price"]
+    # Cuota real estimada: la guardada al crear la senal o, en las antiguas, 1/mp corregida
+    # por el margen de Stake (margen.py). No es la cuota medida en Stake.
+    if r["ce"]:
+        return r["ce"]
+    return cuota_est(1 / (r["pm"] or r["price"]))
 
 def cuenta(f):
     g = p = pend = 0; eur = 0.0
@@ -105,13 +113,13 @@ def genera(movil=False, ahora=None):
             inicio24 = ahora - timedelta(hours=24)
             f24 = filas(c, utc(inicio24))
             cab = (f"<b>INFORME 24 H {h(ahora)}</b>\n"
-                   f"Stake {STAKE:.0f} EUR  ·  bajo demanda, desde {h(inicio24)}\n\n"
+                   f"Stake {STAKE:.0f} EUR  ·  bajo demanda, desde {h(inicio24)}\n{AVISO}\n\n"
                    f"<pre>{tabla(f24)}</pre>")
         else:
             inicio24 = max(DESDE, ahora - timedelta(hours=24))
             f24, fall = filas(c, utc(inicio24)), filas(c, utc(DESDE))
             cab = (f"<b>INFORME {h(ahora)}</b>\n"
-                   f"Stake {STAKE:.0f} EUR  ·  contando desde {h(DESDE)}\n\n"
+                   f"Stake {STAKE:.0f} EUR  ·  contando desde {h(DESDE)}\n{AVISO}\n\n"
                    f"<b>Ultimas 24 h</b> (desde {h(inicio24)})\n<pre>{tabla(f24)}</pre>\n"
                    f"<b>Acumulado</b> (desde {h(DESDE)})\n<pre>{tabla(fall)}</pre>")
     finally:

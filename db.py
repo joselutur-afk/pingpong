@@ -40,6 +40,8 @@ MIGRACIONES = [
     ("candidatos", "mp0", "REAL"),
     ("candidatos", "mpv", "REAL"),  # precio en vivo; mp queda como ultimo precio prepartido
     ("signals", "resultado_env", "INT"),  # 1 = ya se aviso del resultado por Telegram
+    ("signals", "cuota_est", "REAL"),  # cuota real estimada: price_mercado corregida por margen (margen.py)
+    ("signals", "edge_est", "REAL"),   # edge con cuota_est; edge sigue siendo el de 1/mp sin corregir
 ]
 
 def conn():
