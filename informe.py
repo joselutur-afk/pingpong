@@ -137,7 +137,58 @@ def genera(movil=False, ahora=None):
         det.pop(0); omit += 1  # si no cabe en un mensaje, quita las mas antiguas
     return cab
 
+def real(desde=None):
+    """Senales con cuota real de casa espanola (price_casa) frente a 1/mp (price_mercado).
+    Primera senal de cada partido, lado y tipo, como el informe. El % con price_casa se cuenta
+    desde `desde` o, si no se da, desde la primera senal que la tiene."""
+    c = conn()
+    try:
+        if not any(r[1] == "casa_http" for r in c.execute("PRAGMA table_info(signals)")):
+            return "Sin columnas price_casa/casa_http todavia (falta la migracion de db.init())."
+        if not desde:
+            desde = c.execute("SELECT MIN(created_at) FROM signals WHERE price_casa IS NOT NULL").fetchone()[0]
+        if not desde:
+            return "Ninguna senal tiene price_casa todavia."
+        f = c.execute("""SELECT s.tipo, s.side, s.price_mercado pm, s.price_casa pc, s.casa, s.edge, s.edge_real,
+                                s.edad_cuota_min edad, s.casa_http http, m.score1 s1, m.score2 s2
+                         FROM signals s JOIN matches m ON m.id = s.match_id
+                         WHERE s.id IN (SELECT MIN(id) FROM signals WHERE created_at >= ?
+                                        GROUP BY match_id, side, tipo)""", (desde,)).fetchall()
+    finally:
+        c.close()
+    con = [r for r in f if r["pc"]]
+    fin = [r for r in con if r["s1"] is not None]
+    out = [f"COMPARACION CUOTA REAL (casa espanola) vs 1/mp - desde {h(loc(desde))}",
+           f"senales {len(f)}  con price_casa {len(con)} ({len(con)/len(f)*100:.0f}%)  terminadas {len(fin)}"]
+    for nombre, sub in (("Prepartido", [r for r in fin if r["tipo"] == 0]),
+                        ("En vivo", [r for r in fin if r["tipo"] == 1]), ("Total", fin)):
+        if not sub:
+            out.append(f"{nombre:<10}  n 0"); continue
+        g = sum(1 for r in sub if gano(r))
+        roi = lambda q: sum((q(r) - 1) if gano(r) else -1 for r in sub) / len(sub) * 100
+        out.append(f"{nombre:<10}  n {len(sub)}  aciertos {g}  ROI price_mercado {roi(lambda r: r['pm']):+.1f}%  "
+                   f"ROI price_casa {roi(lambda r: r['pc']):+.1f}%  edge justo medio {sum(r['edge'] for r in sub)/len(sub)*100:+.1f}%  "
+                   f"edge real medio {sum(r['edge_real'] for r in sub)/len(sub)*100:+.1f}%")
+    if con:
+        casas = {}
+        for r in con:
+            casas[r["casa"]] = casas.get(r["casa"], 0) + 1
+        edades = sorted(r["edad"] for r in con if r["edad"] is not None)
+        out.append("casas: " + ", ".join(f"{k} {v}" for k, v in casas.items()) +
+                   (f"  edad cuota mediana {edades[len(edades)//2]:.0f} min" if edades else ""))
+    sin = {}
+    for r in f:
+        if not r["pc"]:
+            k = "sin dato" if r["http"] is None else str(r["http"])
+            sin[k] = sin.get(k, 0) + 1
+    out.append("sin price_casa por http: " + (", ".join(f"{k} {v}" for k, v in sorted(sin.items())) or "ninguna"))
+    return "\n".join(out)
+
 if __name__ == "__main__":
+    if "--real" in sys.argv:
+        i = sys.argv.index("--real")
+        print(real(sys.argv[i + 1] if len(sys.argv) > i + 1 else None))
+        raise SystemExit
     txt = genera()
     print(txt)
 

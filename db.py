@@ -42,6 +42,14 @@ MIGRACIONES = [
     ("signals", "resultado_env", "INT"),  # 1 = ya se aviso del resultado por Telegram
     ("signals", "cuota_est", "REAL"),  # cuota real estimada: price_mercado corregida por margen (margen.py)
     ("signals", "edge_est", "REAL"),   # edge con cuota_est; edge sigue siendo el de 1/mp sin corregir
+    # Cuota real de una casa espanola (precio_casa.py), solo registro: no decide nada.
+    ("signals", "price_casa", "REAL"),
+    ("signals", "casa", "TEXT"),
+    ("signals", "cuota_cambiada_en", "TEXT"),
+    ("signals", "edad_cuota_min", "REAL"),
+    ("signals", "edge_real", "REAL"),  # p_model * price_casa - 1
+    ("signals", "casa_http", "INT"),   # codigo http de oddspapi (0 = fallo de red)
+    ("candidatos", "fixture_id", "TEXT"),  # fixtureId de oddspapi, cuando se resuelve por nombres
 ]
 
 def conn():

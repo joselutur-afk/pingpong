@@ -98,20 +98,24 @@ async def scan():
                             continue
                         if c.execute("SELECT 1 FROM signals WHERE match_id=? AND side=? AND tipo=1", (r["match_id"], lado)).fetchone():
                             continue
-                        c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado,tipo,cuota_est,edge_est)
-                                     VALUES(?,?,?,?,?,?,?,1,?,?)""",
-                                  (r["match_id"], lado, p, 1 / p, p * pvivo - 1, now.isoformat(), pvivo, q, e))
+                        cur = c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado,tipo,cuota_est,edge_est)
+                                           VALUES(?,?,?,?,?,?,?,1,?,?)""",
+                                        (r["match_id"], lado, p, 1 / p, p * pvivo - 1, now.isoformat(), pvivo, q, e))
+                        _lanza_casa(c, cur.lastrowid, r["match_id"], lado, p)
         n_ok = 0
         for p, m, side in cand:
             if n_ok >= TOPE:
                 break
-            if _evalua_pre(c, vivo2, m["id"], side, p, m["start_date"], now):
+            sid = _evalua_pre(c, vivo2, m["id"], side, p, m["start_date"], now)
+            if sid:
                 n_ok += 1
+                _lanza_casa(c, sid, m["id"], side, p)
         c.commit()
 
 def _evalua_pre(c, vivo2, match_id, side, p, inicio, now):
     """Precio prepartido de un candidato: lo guarda en candidatos y, si pasa los filtros,
-    crea la senal (tipo 0). Devuelve True si ha creado senal. Lo usan scan() y precio_inicio()."""
+    crea la senal (tipo 0). Devuelve el id de la senal creada, o False. Lo usan scan() y precio_inicio(),
+    que despues lanzan _lanza_casa() para la cuota de la casa espanola."""
     faltan = (vivo2.ts(inicio) - now).total_seconds() / 60
     if faltan < PRE_FALTAN_MIN:
         return False
@@ -149,10 +153,51 @@ def _evalua_pre(c, vivo2, match_id, side, p, inicio, now):
                     (match_id, side, (now - timedelta(minutes=60)).isoformat())).fetchone()
     if dup:
         return False
-    c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado,cuota_est,edge_est)
-                 VALUES(?,?,?,?,?,?,?,?,?)""",
-              (match_id, side, p, precio, p * precio - 1, now.isoformat(), precio, q, e))
-    return True
+    cur = c.execute("""INSERT INTO signals(match_id,side,p_model,price,edge,created_at,price_mercado,cuota_est,edge_est)
+                       VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (match_id, side, p, precio, p * precio - 1, now.isoformat(), precio, q, e))
+    return cur.lastrowid
+
+# Cuota real de una casa espanola (precio_casa.py), solo registro: la senal ya esta guardada y
+# se envia sin esperar; la cuota llega despues con un UPDATE. Las tareas se guardan aqui para que
+# el recolector de basura no las cancele a medias (asyncio solo guarda referencias debiles).
+_tareas = set()
+
+def _lanza_casa(c, sid, match_id, side, p):
+    """Llamar desde codigo async justo tras el INSERT. Hace commit antes de lanzar la tarea para que
+    el UPDATE, desde otra conexion, encuentre la fila y no espere al cerrojo de escritura."""
+    try:
+        c.commit()
+        import precio_casa
+        k = c.execute("SELECT fixture_id FROM candidatos WHERE match_id=? AND fixture_id IS NOT NULL",
+                      (match_id,)).fetchone()
+        if k:
+            fid = k["fixture_id"]
+        else:
+            s = c.execute("SELECT sr_id FROM stake_ids WHERE match_id=?", (match_id,)).fetchone()
+            fid = precio_casa.fixture_de_sr(s["sr_id"] if s else None)
+        t = asyncio.create_task(_rellena_casa(sid, fid, side, p))
+        _tareas.add(t)
+        t.add_done_callback(_tareas.discard)
+    except Exception as e:
+        print("precio_casa lanza", type(e).__name__, flush=True)
+
+async def _rellena_casa(sid, fid, side, p):
+    try:
+        import precio_casa
+        datos = await asyncio.to_thread(precio_casa.columnas, fid, side, p)
+        def guarda():
+            c2 = conn()  # conexion propia: sqlite no comparte conexion entre hilos
+            try:
+                c2.execute("""UPDATE signals SET price_casa=?, casa=?, cuota_cambiada_en=?, edad_cuota_min=?,
+                                                 edge_real=?, casa_http=? WHERE id=?""", datos + (sid,))
+                c2.commit()
+            finally:
+                c2.close()
+        await asyncio.to_thread(guarda)
+        print("precio_casa senal", sid, datos[1] or "sin cuota", "http", datos[5], flush=True)
+    except Exception as e:
+        print("precio_casa senal", sid, type(e).__name__, flush=True)
 
 async def loop():
     while True:
@@ -184,7 +229,7 @@ def _fixtures_oddspapi():
         datos = r.json() if r.status_code == 200 else []
         for f in datos if isinstance(datos, list) else []:
             if f.get("fixtureId") and f.get("startTime") and f.get("participant1Name") and f.get("participant2Name"):
-                fx.append({"sr": vivo2.sr_id(f["fixtureId"]), "t": f["startTime"],
+                fx.append({"sr": vivo2.sr_id(f["fixtureId"]), "fid": f["fixtureId"], "t": f["startTime"],
                            "n1": f["participant1Name"], "n2": f["participant2Name"]})
     except Exception as e:
         nota = type(e).__name__  # nunca str(e): podria llevar la URL con la clave
@@ -240,6 +285,8 @@ async def precio_inicio():
                         if not f:
                             continue
                         sr = f["sr"]
+                        if f.get("fid"):  # lo lee _lanza_casa() al crear la senal (la cache del dia puede no traerlo)
+                            c.execute("UPDATE candidatos SET fixture_id=? WHERE match_id=?", (f["fid"], r["match_id"]))
                         est = await asyncio.to_thread(vivo2.estado_cache, sr)
                         if not isinstance(est, dict):
                             continue
@@ -251,7 +298,9 @@ async def precio_inicio():
                               "disponible" if est["disponible"] else "no disponible", flush=True)
                     await asyncio.to_thread(vivo2.estado_cache, c.execute(
                         "SELECT sr_id FROM stake_ids WHERE match_id=?", (r["match_id"],)).fetchone()["sr_id"])
-                    _evalua_pre(c, vivo2, r["match_id"], r["side"], r["p_model"], r["start_date"], now)
+                    sid = _evalua_pre(c, vivo2, r["match_id"], r["side"], r["p_model"], r["start_date"], now)
+                    if sid:
+                        _lanza_casa(c, sid, r["match_id"], r["side"], r["p_model"])
                 c.commit()
         except Exception as e:
             print("precio_inicio", type(e).__name__, e, flush=True)
