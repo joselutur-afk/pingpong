@@ -5,6 +5,9 @@ Nunca lanza excepciones: si algo falla devuelve None y la senal sigue su curso."
 import os, threading, time
 from datetime import datetime, timezone
 
+# Apagado el 15/12: el plan gratuito de oddspapi (250 peticiones) esta agotado y cada llamada
+# devuelve 429. Con ACTIVA = False no se hace ninguna llamada y las columnas quedan a NULL.
+ACTIVA = False
 URL = "https://api.oddspapi.io/v4/odds"
 CASAS = ("bwin.es", "paf.es")  # por orden de prioridad
 TIMEOUT = 10
@@ -78,6 +81,8 @@ def _consulta(fixture_id):
 def columnas(fixture_id, side, p_model):
     """(price_casa, casa, cuota_cambiada_en, edad_cuota_min, edge_real, http); los cinco primeros
     None si no hay cuota. http: codigo de oddspapi, 0 si fallo la red, None si no habia fixture."""
+    if not ACTIVA:
+        return (None,) * 6
     d, http = _consulta(fixture_id)
     if not d:
         return (None,) * 5 + (http,)

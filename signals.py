@@ -169,6 +169,8 @@ def _lanza_casa(c, sid, match_id, side, p):
     try:
         c.commit()
         import precio_casa
+        if not precio_casa.ACTIVA:  # oddspapi apagado (ver precio_casa.py): ni tarea ni llamada
+            return
         k = c.execute("SELECT fixture_id FROM candidatos WHERE match_id=? AND fixture_id IS NOT NULL",
                       (match_id,)).fetchone()
         if k:
@@ -210,12 +212,13 @@ async def loop():
 
 def _fixtures_oddspapi():
     """Partidos de Czech Liga Pro de hoy y manana segun oddspapi /v4/fixtures, con su sr:match.
-    Una llamada por dia UTC, guardada en FIX_ARCHIVO; si falla, reintenta como pronto a los 30 min."""
+    Como mucho una llamada por dia UTC, guardada en FIX_ARCHIVO. Si falla, no reintenta hasta el dia
+    siguiente: el plan gratuito de oddspapi tiene un cupo fijo de peticiones."""
     import httpx, vivo2
     hoy = datetime.now(timezone.utc).date().isoformat()
     try:
         d = json.load(open(FIX_ARCHIVO, encoding="utf-8"))
-        if d.get("dia") == hoy and (d.get("fixtures") or time.time() - d.get("intento", 0) < 1800):
+        if d.get("dia") == hoy:
             return d.get("fixtures") or []
     except Exception:
         pass
