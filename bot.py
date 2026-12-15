@@ -111,7 +111,7 @@ async def resultados(cl):
     while True:
         try:
             with conn() as c:
-                filas = c.execute("""SELECT s.id, s.tipo, s.side, s.price_mercado pm, s.price,
+                filas = c.execute("""SELECT s.id, s.tipo, s.side, s.price_mercado pm, s.price, s.cuota_est ce,
                                            m.score1 s1, m.score2 s2, m.start_date, a.name n1, b.name n2,
                                            (SELECT MIN(x.id) FROM signals x WHERE x.match_id = s.match_id
                                               AND x.side = s.side AND x.tipo = s.tipo) primera

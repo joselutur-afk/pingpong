@@ -59,7 +59,7 @@ def gano(r):
 def cuota(r):
     # Cuota real estimada: la guardada al crear la senal o, en las antiguas, 1/mp corregida
     # por el margen de Stake (margen.py). No es la cuota medida en Stake.
-    if r["ce"]:
+    if "ce" in r.keys() and r["ce"]:
         return r["ce"]
     return cuota_est(1 / (r["pm"] or r["price"]))
 
